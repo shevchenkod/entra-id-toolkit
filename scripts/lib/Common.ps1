@@ -6,14 +6,35 @@
 
 Set-StrictMode -Version Latest
 
+function Assert-ToolkitCommand {
+    <#
+    .SYNOPSIS
+        Stops with a clear message when a required Microsoft Graph PowerShell command is not available.
+    .PARAMETER Name
+        Command names the calling script needs.
+    #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory)][string[]]$Name)
+
+    $missing = @($Name | Where-Object { -not (Get-Command -Name $_ -ErrorAction SilentlyContinue) })
+    if ($missing.Count -gt 0) {
+        throw "Missing Microsoft Graph PowerShell commands: $($missing -join ', '). Install the modules listed in the README (Install-Module Microsoft.Graph.<Name> -Scope CurrentUser)."
+    }
+}
+
 function Connect-ToolkitGraph {
     <#
     .SYNOPSIS
-        Connects to Microsoft Graph with the requested scopes, reusing an existing session when it already has them.
+        Connects to Microsoft Graph with the requested scopes, reusing an existing session only when it is safe.
+    .DESCRIPTION
+        An existing session is reused when it has every requested scope and belongs to the requested tenant.
+        When -TenantId is a GUID, it is compared with the tenant ID of the session. When it is a domain name the
+        session cannot be matched reliably, so a new sign-in is requested. After connecting, a GUID is verified
+        against the tenant the session actually belongs to.
     .PARAMETER Scopes
         Delegated permission names (or app roles when an app-only session is already open).
     .PARAMETER TenantId
-        Optional tenant ID or verified domain, for example contoso.onmicrosoft.com.
+        Optional tenant ID (GUID) or verified domain, for example contoso.onmicrosoft.com.
     .PARAMETER DelegatedOnly
         Fail when the session is app-only (needed for actions on behalf of the signed-in user).
     #>
@@ -24,18 +45,21 @@ function Connect-ToolkitGraph {
         [switch]$DelegatedOnly
     )
 
+    $guid = [guid]::Empty
+    $tenantIsGuid = -not [string]::IsNullOrWhiteSpace($TenantId) -and [guid]::TryParse($TenantId, [ref]$guid)
+
     $context = Get-MgContext
     $needsConnect = $true
 
     if ($context) {
         $missing = @($Scopes | Where-Object { $_ -notin $context.Scopes })
-        $sameTenant = [string]::IsNullOrWhiteSpace($TenantId) -or
-            $TenantId -eq $context.TenantId -or
-            $context.Account -like "*@$TenantId"
-        $needsConnect = ($missing.Count -gt 0) -or -not $sameTenant
+        $tenantOk = if ([string]::IsNullOrWhiteSpace($TenantId)) { $true }
+        elseif ($tenantIsGuid) { [guid]$context.TenantId -eq $guid }
+        else { $false }
+        $needsConnect = ($missing.Count -gt 0) -or -not $tenantOk
 
         if ($needsConnect -and $context.AuthType -eq 'AppOnly') {
-            throw "The current app-only session lacks required permissions: $($missing -join ', ')."
+            throw "The current app-only session cannot be used: missing permissions ($($missing -join ', ')) or a different tenant."
         }
     }
 
@@ -44,6 +68,10 @@ function Connect-ToolkitGraph {
         if (-not [string]::IsNullOrWhiteSpace($TenantId)) { $connectParams.TenantId = $TenantId }
         Connect-MgGraph @connectParams | Out-Null
         $context = Get-MgContext
+    }
+
+    if ($tenantIsGuid -and [guid]$context.TenantId -ne $guid) {
+        throw "Connected to tenant $($context.TenantId), but tenant $TenantId was requested. Disconnect-MgGraph and try again."
     }
 
     if ($DelegatedOnly -and $context.AuthType -ne 'Delegated') {
@@ -149,7 +177,9 @@ function Get-RoleScheduleRow {
     #>
     [CmdletBinding()]
     param(
-        [ValidateSet('All', 'Eligible', 'Active')][string]$State = 'All'
+        [ValidateSet('All', 'Eligible', 'Active')][string]$State = 'All',
+        # Let a failure to read eligible assignments stop the call instead of only warning.
+        [switch]$FailOnEligibleError
     )
 
     $now = [datetime]::UtcNow
@@ -168,6 +198,7 @@ function Get-RoleScheduleRow {
             }
         }
         catch {
+            if ($FailOnEligibleError) { throw }
             Write-Warning "Eligible assignments could not be read (is PIM licensed in this tenant?): $($_.Exception.Message)"
         }
     }

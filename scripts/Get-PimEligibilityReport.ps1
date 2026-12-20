@@ -1,5 +1,4 @@
 #Requires -Version 7.2
-#Requires -Modules Microsoft.Graph.Authentication, Microsoft.Graph.Identity.Governance
 
 <#
 .SYNOPSIS
@@ -33,7 +32,7 @@
     Optional CSV file path. Rows are always written to the pipeline as well.
 
 .PARAMETER TenantId
-    Optional tenant ID or verified domain, for example contoso.onmicrosoft.com.
+    Optional tenant ID (GUID) or verified domain, for example contoso.onmicrosoft.com.
 
 .EXAMPLE
     ./Get-PimEligibilityReport.ps1 | Format-Table Role, Principal, State, End, DaysToExpiry
@@ -71,6 +70,7 @@ $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'lib/Common.ps1')
 
+Assert-ToolkitCommand -Name 'Connect-MgGraph', 'Get-MgContext', 'Get-MgRoleManagementDirectoryRoleAssignmentSchedule', 'Get-MgRoleManagementDirectoryRoleEligibilitySchedule'
 $null = Connect-ToolkitGraph -Scopes @('RoleManagement.Read.Directory', 'Directory.Read.All') -TenantId $TenantId
 
 $rows = @(Get-RoleScheduleRow -State $State)

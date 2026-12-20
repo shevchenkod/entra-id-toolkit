@@ -1,0 +1,75 @@
+BeforeAll {
+    . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
+    $script:ExportScript = Join-Path $script:ScriptsPath 'Export-ConditionalAccessPolicies.ps1'
+    $script:Supported = $PSVersionTable.PSVersion -ge [version]'7.4'
+}
+
+Describe 'Export-ConditionalAccessPolicies.ps1' -Skip:(-not ($PSVersionTable.PSVersion -ge [version]'7.4')) {
+    BeforeEach {
+        $testTenant = New-TestGuid
+        $testOut = Join-Path $TestDrive ('export-' + [guid]::NewGuid().ToString('N'))
+        $testPolicies = @(
+            New-TestPolicy -Id 'aaaaaaaa1' -Name 'CA001 Block legacy' -Body @{
+                id = 'aaaaaaaa1'; displayName = 'CA001 Block legacy'; state = 'enabled'
+                conditions = @{ users = @{ includeUsers = @('All'); excludeUsers = @('zzz', 'aaa') }; clientAppTypes = @('other', 'exchangeActiveSync') }
+                modifiedDateTime = '2026-01-02T03:04:05.1234567Z'
+            }
+            New-TestPolicy -Id 'bbbbbbbb2' -Name 'CA002 Admin MFA' -Body @{ id = 'bbbbbbbb2'; displayName = 'CA002 Admin MFA'; state = 'disabled' }
+        )
+        Mock Get-MgContext { New-TestContext -TenantId $testTenant -Scopes @('Policy.Read.All') }
+        Mock Connect-MgGraph { }
+        Mock Get-MgIdentityConditionalAccessPolicy { $testPolicies }
+        Mock Get-MgIdentityConditionalAccessNamedLocation { }
+    }
+
+    It 'writes one stable, sorted JSON file per policy' {
+        $null = & $script:ExportScript -OutputPath $testOut 6>$null
+        $file = Get-ChildItem (Join-Path $testOut 'policies') -Filter 'ca001-*.json'
+        $file | Should -HaveCount 1
+        $json = Get-Content $file.FullName -Raw
+        $json.IndexOf('"clientAppTypes"') | Should -BeLessThan $json.IndexOf('"users"')
+        $json.IndexOf('"aaa"') | Should -BeLessThan $json.IndexOf('"zzz"')
+        $json | Should -Match '2026-01-02T03:04:05.1234567Z'
+    }
+
+    It 'produces identical output on a second run' {
+        $null = & $script:ExportScript -OutputPath $testOut 6>$null
+        $first = Get-ChildItem (Join-Path $testOut 'policies') -Filter '*.json' | Sort-Object Name | ForEach-Object { (Get-FileHash $_.FullName).Hash }
+        $null = & $script:ExportScript -OutputPath $testOut 6>$null
+        $second = Get-ChildItem (Join-Path $testOut 'policies') -Filter '*.json' | Sort-Object Name | ForEach-Object { (Get-FileHash $_.FullName).Hash }
+        $second | Should -Be $first
+    }
+
+    It 'creates and changes nothing under -WhatIf' {
+        $null = & $script:ExportScript -OutputPath $testOut -IncludeNamedLocations -WhatIf *>$null
+        Test-Path $testOut | Should -BeFalse
+    }
+
+    It 'removes only files its own earlier run exported' {
+        $null = & $script:ExportScript -OutputPath $testOut 6>$null
+        $folder = Join-Path $testOut 'policies'
+        Set-Content -LiteralPath (Join-Path $folder 'my-notes.json') -Value '{}'
+
+        $testPolicies = @($testPolicies[0])
+        $null = & $script:ExportScript -OutputPath $testOut -RemoveStale 6>$null
+
+        (Get-ChildItem $folder -Filter 'ca002-*.json') | Should -BeNullOrEmpty
+        Test-Path (Join-Path $folder 'my-notes.json') | Should -BeTrue
+        (Get-ChildItem $folder -Filter 'ca001-*.json') | Should -HaveCount 1
+    }
+
+    It 'deletes nothing without a manifest from an earlier run' {
+        $folder = Join-Path $testOut 'policies'
+        New-Item -ItemType Directory -Path $folder | Out-Null
+        Set-Content -LiteralPath (Join-Path $folder 'unrelated__12345678.json') -Value '{}'
+        $null = & $script:ExportScript -OutputPath $testOut -RemoveStale 6>$null
+        Test-Path (Join-Path $folder 'unrelated__12345678.json') | Should -BeTrue
+    }
+
+    It 'keeps stale files under -RemoveStale -WhatIf' {
+        $null = & $script:ExportScript -OutputPath $testOut 6>$null
+        $testPolicies = @($testPolicies[0])
+        $null = & $script:ExportScript -OutputPath $testOut -RemoveStale -WhatIf *>$null
+        (Get-ChildItem (Join-Path $testOut 'policies') -Filter 'ca002-*.json') | Should -HaveCount 1
+    }
+}

@@ -1,5 +1,4 @@
 #Requires -Version 7.2
-#Requires -Modules Microsoft.Graph.Authentication, Microsoft.Graph.Identity.Governance
 
 <#
 .SYNOPSIS
@@ -16,7 +15,8 @@
     Lookups are read-only and also run under -WhatIf. Only the activation request itself is skipped by -WhatIf.
 
     Required delegated Graph permissions:
-      RoleEligibilitySchedule.Read.Directory, RoleAssignmentSchedule.ReadWrite.Directory
+      User.Read (to find your own object ID), RoleEligibilitySchedule.Read.Directory,
+      RoleAssignmentSchedule.ReadWrite.Directory
 
 .PARAMETER RoleName
     Display name of the eligible role, for example "Exchange Administrator". Case-insensitive, exact match.
@@ -40,7 +40,7 @@
     List your eligible roles and exit. Changes nothing.
 
 .PARAMETER TenantId
-    Optional tenant ID or verified domain, for example contoso.onmicrosoft.com.
+    Optional tenant ID (GUID) or verified domain, for example contoso.onmicrosoft.com.
 
 .EXAMPLE
     ./Request-PimRoleActivation.ps1 -ListEligible
@@ -102,8 +102,12 @@ $scopes = if ($ListEligible) {
     @('RoleEligibilitySchedule.Read.Directory')
 }
 else {
-    @('RoleEligibilitySchedule.Read.Directory', 'RoleAssignmentSchedule.ReadWrite.Directory')
+    @('User.Read', 'RoleEligibilitySchedule.Read.Directory', 'RoleAssignmentSchedule.ReadWrite.Directory')
 }
+Assert-ToolkitCommand -Name 'Connect-MgGraph', 'Get-MgContext', 'Invoke-MgGraphRequest',
+'Invoke-MgFilterRoleManagementDirectoryRoleEligibilityScheduleByCurrentUser',
+'Invoke-MgFilterRoleManagementDirectoryRoleAssignmentScheduleInstanceByCurrentUser',
+'New-MgRoleManagementDirectoryRoleAssignmentScheduleRequest'
 $null = Connect-ToolkitGraph -Scopes $scopes -TenantId $TenantId -DelegatedOnly
 
 # The ByCurrentUser function also returns eligibility that comes from group membership.

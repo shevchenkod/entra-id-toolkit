@@ -1,22 +1,25 @@
 #Requires -Version 7.2
-#Requires -Modules Microsoft.Graph.Authentication, Microsoft.Graph.Users, Microsoft.Graph.Reports, Microsoft.Graph.Applications, Microsoft.Graph.Identity.Governance, Microsoft.Graph.Identity.SignIns
 
 <#
 .SYNOPSIS
     Read-only Microsoft Entra ID security audit with CSV output and a Markdown summary.
 
 .DESCRIPTION
-    Collects the following and writes one CSV per topic plus summary.md into the output folder:
+    Collects the following and writes one CSV per topic plus summary.md into a new, timestamped run folder:
 
       - Users without MFA registration (enabled accounts, admins listed first)
-      - Stale accounts (no sign-in for N days, or never signed in and older than N days)
+      - Dormant accounts: last successful sign-in older than N days, plus accounts with no successful
+        sign-in recorded at all (reported separately as unknown activity)
       - Guest accounts
       - Directory role assignments, active and eligible (PIM), with an MFA flag per user
       - Application (and optionally service principal) secrets and certificates that are expired or expiring
       - Conditional Access policies summary: state, included and excluded users, groups and roles
 
-    The script never changes anything in the tenant. If one section fails (for example because a license is
-    missing) it is skipped with a warning and the remaining sections still run.
+    The script never changes anything in the tenant. If one check fails (for example because a license is
+    missing) it is reported as "Unavailable" in the summary, never as zero, and the remaining checks still run.
+    CSV files are only created for checks that returned rows.
+
+    Every run writes to its own folder, so results of earlier runs are never mixed with new ones.
 
     Required delegated Graph permissions (all read-only):
       User.Read.All, AuditLog.Read.All, RoleManagement.Read.Directory, Application.Read.All,
@@ -25,11 +28,16 @@
     The signed-in account also needs a directory role that can read this data, for example Global Reader
     (plus Reports Reader for the registration report). Sign-in activity needs Microsoft Entra ID P1.
 
+    Sign-in activity notes: lastSuccessfulSignInDateTime is used because failed attempts (for example password
+    spraying) must not make a dormant account look active. The value is only available for activity after
+    it was introduced; accounts without a value are listed as "NoSuccessfulSignInRecorded" and need a manual check.
+
 .PARAMETER OutputPath
-    Folder for the report files. Created when missing. Default: a timestamped folder in the current directory.
+    Parent folder for report runs. The script creates entra-security-report-<timestamp> inside it.
+    Default: the current directory. The report contains real names and addresses; store it privately.
 
 .PARAMETER StaleDays
-    An enabled account with no sign-in for this many days is reported as stale. Default 90.
+    An enabled account whose last successful sign-in is older than this many days is reported. Default 90.
 
 .PARAMETER CredentialWarningDays
     Secrets and certificates that expire within this many days are reported as ExpiringSoon. Default 30.
@@ -38,25 +46,26 @@
     Also check secrets and certificates on service principals (for example SAML signing certificates).
 
 .PARAMETER IncludeDisabledUsers
-    Include disabled accounts in the stale accounts list. By default only enabled accounts are listed.
+    Include disabled accounts in the dormant accounts list. By default only enabled accounts are listed.
 
 .PARAMETER TenantId
-    Optional tenant ID or verified domain, for example contoso.onmicrosoft.com.
+    Optional tenant ID (GUID) or verified domain, for example contoso.onmicrosoft.com. A GUID is verified
+    against the tenant of the Graph session before anything is read.
 
 .EXAMPLE
     ./Get-EntraSecurityReport.ps1
 
-    Runs the full audit with defaults and writes a timestamped folder next to the current directory.
+    Runs the full audit with defaults and writes a timestamped folder in the current directory.
 
 .EXAMPLE
-    ./Get-EntraSecurityReport.ps1 -TenantId contoso.onmicrosoft.com -StaleDays 60 -IncludeServicePrincipalCredentials -OutputPath ./reports/monthly
+    ./Get-EntraSecurityReport.ps1 -TenantId contoso.onmicrosoft.com -StaleDays 60 -IncludeServicePrincipalCredentials -OutputPath ./reports
 
 .OUTPUTS
-    A summary object with the output path and the finding counts. Details are in the CSV files.
+    A summary object with the run folder and the check results. Details are in the CSV files.
 #>
 [CmdletBinding()]
 param(
-    [string]$OutputPath = (Join-Path (Get-Location) ('entra-security-report-{0:yyyyMMdd-HHmmss}' -f (Get-Date))),
+    [string]$OutputPath = (Get-Location).Path,
 
     [ValidateRange(1, 3650)]
     [int]$StaleDays = 90,
@@ -80,37 +89,55 @@ $ErrorActionPreference = 'Stop'
 #region Helpers
 
 function Invoke-ReportSection {
+    # Runs one check. A failure is recorded and reported, and never stops the other checks.
     param(
         [Parameter(Mandatory)][string]$Name,
-        [Parameter(Mandatory)][scriptblock]$Action
+        [Parameter(Mandatory)][scriptblock]$Action,
+        [string[]]$Requires = @()
     )
+
+    foreach ($dependency in $Requires) {
+        if ($script:SectionStatus[$dependency] -ne 'OK') {
+            $script:SectionStatus[$Name] = 'Failed'
+            $script:SkippedSections.Add("$Name - needs '$dependency', which was unavailable")
+            return
+        }
+    }
 
     Write-Information -InformationAction Continue "[..] $Name"
     try {
         & $Action
+        $script:SectionStatus[$Name] = 'OK'
     }
     catch {
-        Write-Warning "Section '$Name' skipped: $($_.Exception.Message)"
+        $script:SectionStatus[$Name] = 'Failed'
+        Write-Warning "Check '$Name' unavailable: $($_.Exception.Message)"
         $script:SkippedSections.Add("$Name - $($_.Exception.Message)")
     }
 }
 
-function Get-LastActivity {
+function Test-SectionOk {
+    param([Parameter(Mandatory)][string]$Name)
+    return ($script:SectionStatus.ContainsKey($Name) -and $script:SectionStatus[$Name] -eq 'OK')
+}
+
+function Write-CheckResult {
+    # Stores a result for the summary, or "Unavailable" when the check it depends on did not run.
+    param(
+        [Parameter(Mandatory)][string]$Label,
+        [Parameter(Mandatory)][string]$Section,
+        [Parameter(Mandatory)][scriptblock]$Value
+    )
+
+    $script:counts[$Label] = if (Test-SectionOk $Section) { & $Value } else { 'Unavailable' }
+}
+
+function Get-LastSuccessfulSignIn {
     param([Parameter(Mandatory)]$User)
 
     $activity = $User.SignInActivity
     if ($null -eq $activity) { return $null }
-
-    $candidates = @(
-        @(
-            $activity.LastSignInDateTime
-            $activity.LastNonInteractiveSignInDateTime
-            $activity.LastSuccessfulSignInDateTime
-        ) | Where-Object { $null -ne $_ }
-    )
-
-    if ($candidates.Count -eq 0) { return $null }
-    return ($candidates | Measure-Object -Maximum).Maximum
+    return $activity.LastSuccessfulSignInDateTime
 }
 
 function Format-Date {
@@ -199,6 +226,11 @@ function Format-IdList {
 
 #region Connect
 
+Assert-ToolkitCommand -Name 'Connect-MgGraph', 'Get-MgContext', 'Get-MgUser', 'Get-MgReportAuthenticationMethodUserRegistrationDetail',
+'Get-MgRoleManagementDirectoryRoleAssignmentSchedule', 'Get-MgRoleManagementDirectoryRoleEligibilitySchedule',
+'Get-MgRoleManagementDirectoryRoleDefinition', 'Get-MgApplication', 'Get-MgServicePrincipal',
+'Get-MgIdentityConditionalAccessPolicy', 'Invoke-MgGraphRequest'
+
 $requiredScopes = @(
     'User.Read.All'
     'AuditLog.Read.All'
@@ -209,12 +241,15 @@ $requiredScopes = @(
 )
 $context = Connect-ToolkitGraph -Scopes $requiredScopes -TenantId $TenantId
 
-$OutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
-New-Item -ItemType Directory -Path $OutputPath -Force | Out-Null
-
 $now = [datetime]::UtcNow
+$parent = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
+$runFolder = Join-Path $parent ('entra-security-report-{0:yyyyMMdd-HHmmss}' -f $now)
+if (Test-Path -LiteralPath $runFolder) { throw "Run folder already exists: $runFolder. Wait a second and try again." }
+New-Item -ItemType Directory -Path $runFolder -Force | Out-Null
+
 $staleCutoff = $now.AddDays(-$StaleDays)
 $script:SkippedSections = [System.Collections.Generic.List[string]]::new()
+$script:SectionStatus = @{}
 $includeDisabled = $IncludeDisabledUsers.IsPresent
 $includeServicePrincipals = $IncludeServicePrincipalCredentials.IsPresent
 
@@ -270,92 +305,111 @@ Invoke-ReportSection -Name 'MFA registration' -Action {
                 }
             }
     )
-    $null = Export-ToolkitCsv -Rows $script:noMfaRows -Path (Join-Path $OutputPath 'users-without-mfa.csv')
+    $null = Export-ToolkitCsv -Rows $script:noMfaRows -Path (Join-Path $script:runFolder 'users-without-mfa.csv')
 }
-$counts['Enabled users without MFA registration'] = $noMfaRows.Count
-$counts['Administrators without MFA registration'] = @($noMfaRows | Where-Object { $_.IsAdmin }).Count
+Write-CheckResult -Label 'Enabled users without MFA registration' -Section 'MFA registration' -Value { $noMfaRows.Count }
+Write-CheckResult -Label 'Administrators without MFA registration' -Section 'MFA registration' -Value { @($noMfaRows | Where-Object { $_.IsAdmin }).Count }
 
 #endregion
 
-#region Stale accounts and guests
+#region Dormant accounts
 
 $staleRows = @()
-$guestRows = @()
-Invoke-ReportSection -Name 'Stale accounts and guests' -Action {
-    $staleCandidates = @()
-    if ($script:signInActivityAvailable) { $staleCandidates = $script:users }
-    else { $script:notes.Add('Stale account check skipped: sign-in activity is not available in this tenant.') }
+Invoke-ReportSection -Name 'Dormant accounts' -Requires 'Loading users' -Action {
+    if (-not $script:signInActivityAvailable) { throw 'sign-in activity is not available in this tenant (needs Microsoft Entra ID P1)' }
 
     $script:staleRows = @(
-        foreach ($user in $staleCandidates) {
+        foreach ($user in $script:users) {
             if (-not $script:includeDisabled -and -not $user.AccountEnabled) { continue }
-            $last = Get-LastActivity -User $user
-            $neverSignedIn = $null -eq $last
-            $isStale = if ($neverSignedIn) {
-                $null -ne $user.CreatedDateTime -and $user.CreatedDateTime.ToUniversalTime() -lt $script:staleCutoff
+            $last = Get-LastSuccessfulSignIn -User $user
+
+            if ($null -ne $last) {
+                if ($last.ToUniversalTime() -ge $script:staleCutoff) { continue }
+                $category = 'Stale'
             }
             else {
-                $last.ToUniversalTime() -lt $script:staleCutoff
+                # No successful sign-in recorded: unknown activity, not proof of inactivity. Only older accounts are listed.
+                if ($null -eq $user.CreatedDateTime -or $user.CreatedDateTime.ToUniversalTime() -ge $script:staleCutoff) { continue }
+                $category = 'NoSuccessfulSignInRecorded'
             }
-            if (-not $isStale) { continue }
 
             [pscustomobject][ordered]@{
-                UserPrincipalName = $user.UserPrincipalName
-                DisplayName       = $user.DisplayName
-                UserType          = $user.UserType
-                AccountEnabled    = [bool]$user.AccountEnabled
-                Created           = Format-Date $user.CreatedDateTime
-                LastActivity      = Format-Date $last
-                NeverSignedIn     = $neverSignedIn
-                DaysInactive      = if ($neverSignedIn) { '' } else { [int][math]::Floor($script:now.Subtract($last.ToUniversalTime()).TotalDays) }
+                UserPrincipalName        = $user.UserPrincipalName
+                DisplayName              = $user.DisplayName
+                UserType                 = $user.UserType
+                AccountEnabled           = [bool]$user.AccountEnabled
+                Created                  = Format-Date $user.CreatedDateTime
+                LastSuccessfulSignIn     = Format-Date $last
+                Category                 = $category
+                DaysSinceSuccessfulSignIn = if ($null -ne $last) { [int][math]::Floor($script:now.Subtract($last.ToUniversalTime()).TotalDays) } else { '' }
             }
         }
     )
-    $null = Export-ToolkitCsv -Rows $script:staleRows -Path (Join-Path $OutputPath 'stale-accounts.csv')
+    $null = Export-ToolkitCsv -Rows $script:staleRows -Path (Join-Path $script:runFolder 'dormant-accounts.csv')
+}
+Write-CheckResult -Label "Accounts with last successful sign-in older than $StaleDays days" -Section 'Dormant accounts' -Value { @($staleRows | Where-Object { $_.Category -eq 'Stale' }).Count }
+Write-CheckResult -Label "Accounts older than $StaleDays days with no successful sign-in recorded (unknown activity)" -Section 'Dormant accounts' -Value { @($staleRows | Where-Object { $_.Category -eq 'NoSuccessfulSignInRecorded' }).Count }
 
+#endregion
+
+#region Guests
+
+$guestRows = @()
+Invoke-ReportSection -Name 'Guest accounts' -Requires 'Loading users' -Action {
     $script:guestRows = @(
         foreach ($user in $script:users) {
             if ($user.UserType -ne 'Guest') { continue }
-            $last = Get-LastActivity -User $user
             [pscustomobject][ordered]@{
-                UserPrincipalName = $user.UserPrincipalName
-                DisplayName       = $user.DisplayName
-                Mail              = $user.Mail
-                AccountEnabled    = [bool]$user.AccountEnabled
-                InvitationState   = $user.ExternalUserState
-                Created           = Format-Date $user.CreatedDateTime
-                LastActivity      = Format-Date $last
+                UserPrincipalName    = $user.UserPrincipalName
+                DisplayName          = $user.DisplayName
+                Mail                 = $user.Mail
+                AccountEnabled       = [bool]$user.AccountEnabled
+                InvitationState      = $user.ExternalUserState
+                Created              = Format-Date $user.CreatedDateTime
+                LastSuccessfulSignIn = Format-Date (Get-LastSuccessfulSignIn -User $user)
             }
         }
     )
-    $null = Export-ToolkitCsv -Rows $script:guestRows -Path (Join-Path $OutputPath 'guest-accounts.csv')
+    $null = Export-ToolkitCsv -Rows $script:guestRows -Path (Join-Path $script:runFolder 'guest-accounts.csv')
 }
-$counts["Stale accounts (no sign-in for $StaleDays days)"] = if ($signInActivityAvailable) { $staleRows.Count } else { 'n/a' }
-$counts['Guest accounts'] = $guestRows.Count
-$counts['Guest invitations still pending'] = @($guestRows | Where-Object { $_.InvitationState -eq 'PendingAcceptance' }).Count
+Write-CheckResult -Label 'Guest accounts' -Section 'Guest accounts' -Value { $guestRows.Count }
+Write-CheckResult -Label 'Guest invitations still pending' -Section 'Guest accounts' -Value { @($guestRows | Where-Object { $_.InvitationState -eq 'PendingAcceptance' }).Count }
 
 #endregion
 
 #region Role assignments (active and eligible)
 
-$roleRows = @()
-Invoke-ReportSection -Name 'Directory role assignments' -Action {
-    $script:roleRows = @(
-        Get-RoleScheduleRow -State All |
-            Sort-Object -Property Role, State, Principal |
-            ForEach-Object {
-                $mfa = if ($_.PrincipalType -eq 'user' -and $script:mfaById.ContainsKey($_.PrincipalId)) { $script:mfaById[$_.PrincipalId] } else { '' }
-                $_ | Select-Object -Property *, @{ Name = 'MfaRegistered'; Expression = { $mfa } }
-            }
-    )
-    $null = Export-ToolkitCsv -Rows $script:roleRows -Path (Join-Path $OutputPath 'role-assignments.csv')
+$activeRows = @()
+$eligibleRows = @()
+Invoke-ReportSection -Name 'Active role assignments' -Action {
+    $script:activeRows = @(Get-RoleScheduleRow -State Active)
 }
-$activeRoles = @($roleRows | Where-Object { $_.State -eq 'Active' })
-$counts['Role assignments, active'] = $activeRoles.Count
-$counts['Role assignments, eligible'] = @($roleRows | Where-Object { $_.State -eq 'Eligible' }).Count
-$counts['Active role assignments without an end date'] = @($activeRoles | Where-Object { $_.Permanent -and $_.AssignmentType -eq 'Assigned' }).Count
-$counts['Active Global Administrator assignments'] = @($activeRoles | Where-Object { $_.Role -eq 'Global Administrator' }).Count
-$counts['Users holding a role without MFA registration'] = @($roleRows | Where-Object { $_.PrincipalType -eq 'user' -and $_.MfaRegistered -is [bool] -and -not $_.MfaRegistered }).Count
+Invoke-ReportSection -Name 'Eligible role assignments' -Action {
+    $script:eligibleRows = @(Get-RoleScheduleRow -State Eligible -FailOnEligibleError)
+}
+$mfaKnown = Test-SectionOk 'MFA registration'
+$roleRows = @(
+    foreach ($row in @($activeRows) + @($eligibleRows)) {
+        $mfa = if ($mfaKnown -and $row.PrincipalType -eq 'user' -and $mfaById.ContainsKey($row.PrincipalId)) { $mfaById[$row.PrincipalId] } else { '' }
+        $row | Select-Object -Property *, @{ Name = 'MfaRegistered'; Expression = { $mfa } }
+    }
+)
+$roleRows = @($roleRows | Sort-Object -Property Role, State, Principal)
+if ($roleRows.Count -gt 0) { $null = Export-ToolkitCsv -Rows $roleRows -Path (Join-Path $runFolder 'role-assignments.csv') }
+
+Write-CheckResult -Label 'Role assignments, active' -Section 'Active role assignments' -Value { $activeRows.Count }
+Write-CheckResult -Label 'Role assignments, eligible' -Section 'Eligible role assignments' -Value { $eligibleRows.Count }
+Write-CheckResult -Label 'Active role assignments without an end date' -Section 'Active role assignments' -Value {
+    @($activeRows | Where-Object { $_.Permanent -and $_.AssignmentType -eq 'Assigned' }).Count
+}
+Write-CheckResult -Label 'Distinct principals with an active Global Administrator assignment' -Section 'Active role assignments' -Value {
+    @($activeRows | Where-Object { $_.Role -eq 'Global Administrator' } | Select-Object -ExpandProperty PrincipalId -Unique).Count
+}
+Write-CheckResult -Label 'Distinct users holding a role (active or eligible) without MFA registration' -Section 'MFA registration' -Value {
+    if (-not (Test-SectionOk 'Active role assignments')) { return 'Unavailable' }
+    @($roleRows | Where-Object { $_.PrincipalType -eq 'user' -and $_.MfaRegistered -is [bool] -and -not $_.MfaRegistered } |
+            Select-Object -ExpandProperty PrincipalId -Unique).Count
+}
 
 #endregion
 
@@ -378,22 +432,28 @@ Invoke-ReportSection -Name 'Application secrets and certificates' -Action {
 
     $script:validCredentials = @($all | Where-Object { $_.Status -eq 'Valid' }).Count
     $script:credentialRows = @($all | Where-Object { $_.Status -ne 'Valid' } | Sort-Object -Property DaysToExpiry)
-    $null = Export-ToolkitCsv -Rows $script:credentialRows -Path (Join-Path $OutputPath 'app-credentials.csv')
+    $null = Export-ToolkitCsv -Rows $script:credentialRows -Path (Join-Path $script:runFolder 'app-credentials.csv')
 }
-$counts['Credentials expired'] = @($credentialRows | Where-Object { $_.Status -eq 'Expired' }).Count
-$counts["Credentials expiring within $CredentialWarningDays days"] = @($credentialRows | Where-Object { $_.Status -eq 'ExpiringSoon' }).Count
-$counts['Credentials valid (not listed)'] = $validCredentials
+Write-CheckResult -Label 'Credentials expired' -Section 'Application secrets and certificates' -Value { @($credentialRows | Where-Object { $_.Status -eq 'Expired' }).Count }
+Write-CheckResult -Label "Credentials expiring within $CredentialWarningDays days" -Section 'Application secrets and certificates' -Value { @($credentialRows | Where-Object { $_.Status -eq 'ExpiringSoon' }).Count }
+Write-CheckResult -Label 'Credentials valid (not listed)' -Section 'Application secrets and certificates' -Value { $validCredentials }
 
 #endregion
 
 #region Conditional Access
 
 $caRows = @()
+$caHeuristics = @{}
 Invoke-ReportSection -Name 'Conditional Access policies' -Action {
     $policies = @(Get-MgIdentityConditionalAccessPolicy -All)
 
     $roleNames = @{}
-    foreach ($definition in Get-MgRoleManagementDirectoryRoleDefinition -All) { $roleNames[$definition.Id] = $definition.DisplayName }
+    try {
+        foreach ($definition in Get-MgRoleManagementDirectoryRoleDefinition -All) { $roleNames[$definition.Id] = $definition.DisplayName }
+    }
+    catch {
+        Write-Warning "Role names could not be resolved; role IDs are shown instead: $($_.Exception.Message)"
+    }
 
     $ids = foreach ($policy in $policies) {
         $policy.Conditions.Users.IncludeUsers
@@ -401,7 +461,13 @@ Invoke-ReportSection -Name 'Conditional Access policies' -Action {
         $policy.Conditions.Users.IncludeGroups
         $policy.Conditions.Users.ExcludeGroups
     }
-    $names = Resolve-DirectoryName -Id @($ids)
+    $names = @{}
+    try {
+        $names = Resolve-DirectoryName -Id @($ids)
+    }
+    catch {
+        Write-Warning "User and group names could not be resolved; object IDs are shown instead: $($_.Exception.Message)"
+    }
 
     $stateLabel = @{ enabled = 'on'; disabled = 'off'; enabledForReportingButNotEnforced = 'report-only' }
     $shapes = @{}
@@ -430,7 +496,7 @@ Invoke-ReportSection -Name 'Conditional Access policies' -Action {
             }
         }
     )
-    $null = Export-ToolkitCsv -Rows @($script:caRows | Sort-Object -Property State, Name) -Path (Join-Path $OutputPath 'conditional-access-summary.csv')
+    $null = Export-ToolkitCsv -Rows @($script:caRows | Sort-Object -Property State, Name) -Path (Join-Path $script:runFolder 'conditional-access-summary.csv')
 
     # Heuristic checks. They look at policy shape only and cannot prove a policy is effective.
     $enabled = @($policies | Where-Object { [string]$_.State -eq 'enabled' })
@@ -446,14 +512,23 @@ Invoke-ReportSection -Name 'Conditional Access policies' -Action {
             @($_.Conditions.Users.IncludeRoles).Count -gt 0 -and $shapes[$_.Id].HasMfa
         })
 
-    $script:counts['Conditional Access policies: on'] = $enabled.Count
-    $script:counts['Conditional Access policies: report-only'] = @($policies | Where-Object { [string]$_.State -eq 'enabledForReportingButNotEnforced' }).Count
-    $script:counts['Conditional Access policies: off'] = @($policies | Where-Object { [string]$_.State -eq 'disabled' }).Count
-    $script:counts['Conditional Access policies with exclusions'] = @($script:caRows | Where-Object { $_.ExclusionsCount -gt 0 }).Count
-    $script:counts['Heuristic: legacy authentication blocked for all users'] = if ($legacyBlock.Count -gt 0) { 'yes' } else { 'NOT FOUND' }
-    $script:counts['Heuristic: MFA for all users and all apps'] = if ($mfaAll.Count -gt 0) { 'yes' } else { 'NOT FOUND' }
-    $script:counts['Heuristic: MFA for administrator roles'] = if ($mfaAdmins.Count -gt 0 -or $mfaAll.Count -gt 0) { 'yes' } else { 'NOT FOUND' }
+    $script:caHeuristics = @{
+        On         = $enabled.Count
+        ReportOnly = @($policies | Where-Object { [string]$_.State -eq 'enabledForReportingButNotEnforced' }).Count
+        Off        = @($policies | Where-Object { [string]$_.State -eq 'disabled' }).Count
+        Legacy     = if ($legacyBlock.Count -gt 0) { 'yes' } else { 'NOT FOUND' }
+        MfaAll     = if ($mfaAll.Count -gt 0) { 'yes' } else { 'NOT FOUND' }
+        MfaAdmins  = if ($mfaAdmins.Count -gt 0 -or $mfaAll.Count -gt 0) { 'yes' } else { 'NOT FOUND' }
+    }
 }
+$ca = 'Conditional Access policies'
+Write-CheckResult -Label 'Conditional Access policies: on' -Section $ca -Value { $caHeuristics.On }
+Write-CheckResult -Label 'Conditional Access policies: report-only' -Section $ca -Value { $caHeuristics.ReportOnly }
+Write-CheckResult -Label 'Conditional Access policies: off' -Section $ca -Value { $caHeuristics.Off }
+Write-CheckResult -Label 'Conditional Access policies with exclusions' -Section $ca -Value { @($caRows | Where-Object { $_.ExclusionsCount -gt 0 }).Count }
+Write-CheckResult -Label 'Heuristic: legacy authentication blocked for all users' -Section $ca -Value { $caHeuristics.Legacy }
+Write-CheckResult -Label 'Heuristic: MFA for all users and all apps' -Section $ca -Value { $caHeuristics.MfaAll }
+Write-CheckResult -Label 'Heuristic: MFA for administrator roles' -Section $ca -Value { $caHeuristics.MfaAdmins }
 
 #endregion
 
@@ -465,13 +540,15 @@ $summary.Add('')
 $summary.Add("- Generated (UTC): $($now.ToString('yyyy-MM-dd HH:mm'))")
 $summary.Add("- Tenant: $($context.TenantId)")
 $summary.Add("- Signed in as: $($context.Account)")
-$summary.Add("- Stale threshold: $StaleDays days; credential warning window: $CredentialWarningDays days")
+$summary.Add("- Dormant threshold: $StaleDays days; credential warning window: $CredentialWarningDays days")
 $summary.Add('')
 $summary.Add('| Check | Result |')
 $summary.Add('| --- | --- |')
-foreach ($key in $counts.Keys) { $summary.Add("| $($key.Trim()) | $($counts[$key]) |") }
+foreach ($key in $counts.Keys) { $summary.Add("| $key | $($counts[$key]) |") }
 $summary.Add('')
+$summary.Add('"Unavailable" means the check could not run, not that nothing was found. See the section below for the reason.')
 $summary.Add('Heuristic checks look at the shape of Conditional Access policies only. Confirm real coverage with the What If tool and the sign-in logs.')
+$summary.Add('Accounts with no successful sign-in recorded have unknown activity; verify them before disabling anything.')
 
 if ($notes.Count -gt 0) {
     $summary.Add('')
@@ -482,7 +559,7 @@ if ($notes.Count -gt 0) {
 
 if ($script:SkippedSections.Count -gt 0) {
     $summary.Add('')
-    $summary.Add('## Skipped sections')
+    $summary.Add('## Unavailable checks')
     $summary.Add('')
     foreach ($item in $script:SkippedSections) { $summary.Add("- $item") }
 }
@@ -490,21 +567,23 @@ if ($script:SkippedSections.Count -gt 0) {
 $summary.Add('')
 $summary.Add('## Files')
 $summary.Add('')
-foreach ($file in Get-ChildItem -LiteralPath $OutputPath -Filter '*.csv' | Sort-Object Name) { $summary.Add("- $($file.Name)") }
+foreach ($file in Get-ChildItem -LiteralPath $runFolder -Filter '*.csv' | Sort-Object Name) { $summary.Add("- $($file.Name)") }
+$summary.Add('')
+$summary.Add('CSV files are only written for checks that returned rows.')
 
-$summaryPath = Join-Path $OutputPath 'summary.md'
+$summaryPath = Join-Path $runFolder 'summary.md'
 Set-Content -LiteralPath $summaryPath -Value $summary -Encoding utf8
 
 Write-Information -InformationAction Continue ''
 Write-Information -InformationAction Continue ($summary -join [Environment]::NewLine)
 Write-Information -InformationAction Continue ''
-Write-Information -InformationAction Continue "Report written to: $OutputPath"
+Write-Information -InformationAction Continue "Report written to: $runFolder"
 
 [pscustomobject]@{
-    OutputPath      = $OutputPath
-    SummaryPath     = $summaryPath
-    SkippedSections = $script:SkippedSections.ToArray()
-    Counts          = [pscustomobject]$counts
+    RunFolder          = $runFolder
+    SummaryPath        = $summaryPath
+    UnavailableChecks  = $script:SkippedSections.ToArray()
+    Results            = [pscustomobject]$counts
 }
 
 #endregion

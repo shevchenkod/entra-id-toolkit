@@ -15,7 +15,7 @@ Create two emergency access accounts before the first policy exists.
 - Authenticate with phishing-resistant methods (FIDO2 security keys) or a certificate. MFA is now mandatory for the Entra and Azure admin portals, so a password alone no longer works there. Keep the keys in two separate physical locations.
 - Excluded from every Conditional Access policy, through one dedicated group named for what it is. Review the group membership regularly.
 - Monitored. Send every sign-in of these accounts to an alert (Log Analytics or Sentinel alert rule). A sign-in should be rare and should always be explained.
-- Tested twice a year: sign in, confirm the role, sign out, write down the date.
+- Tested at least every 90 days, and after any change to Conditional Access or authentication methods: sign in, confirm the role, sign out, write down the date.
 
 ### Naming and ownership
 
@@ -23,7 +23,9 @@ Use a stable naming scheme, for example `CA001 - Block legacy authentication - A
 
 ### Know the starting point
 
-Run `scripts/Get-EntraSecurityReport.ps1` and `scripts/Export-ConditionalAccessPolicies.ps1` first. Commit the export. Every later change is then a Git diff.
+Run `scripts/Get-EntraSecurityReport.ps1` and `scripts/Export-ConditionalAccessPolicies.ps1` first and keep the result as your baseline. Later changes then show up as a diff.
+
+Handle the export as confidential. It contains tenant identifiers, user and group IDs, exclusions (including your emergency accounts) and named locations with corporate IP ranges. If you keep it in Git, use a separate private repository with restricted access, never a public one and never this toolkit's repository.
 
 ## The baseline
 
@@ -48,7 +50,7 @@ Exclude the break-glass group from all of them. Add other exclusions only with a
 - CA002: select directory roles, not a list of people. New administrators are then covered the day they get a role. Prefer an authentication strength that requires phishing-resistant methods; keep a documented exception path.
 - CA003: this is the policy with the most impact on users. Roll it out by group, not all at once. Pair it with a registration campaign so people have a method before enforcement.
 - CA004: if partner tenants run MFA already, consider trusting their MFA claims through cross-tenant access settings instead of asking twice.
-- CA005: stops an attacker with a stolen password from registering their own MFA method. Allow registration from the corporate network or with a Temporary Access Pass for new starters.
+- CA005: stops an attacker with a stolen password from registering their own MFA method. Allow registration from the corporate network or with a Temporary Access Pass for new starters. Report-only mode does not evaluate user actions such as registering security information, so this policy cannot be previewed that way. Pilot it separately: enable it for a small group of IT staff first, with the emergency accounts excluded, and test a registration before widening the scope.
 - CA006 and CA007: let the service react to leaked credentials and unusual sign-ins. Start by requiring MFA and password change, and do not block unless you have an unlock process.
 - CA008 and CA009: begin with administrators and a short list of applications. "All users, all apps, compliant device" without an exception path is a common way to lock everyone out.
 - CA010: geographic blocking is cheap noise reduction, not a security boundary. Travellers and VPN users will need an exception route.
@@ -61,13 +63,13 @@ Do not exclude accounts that are called "service accounts" without looking at th
 
 Every new policy goes through the same steps.
 
-1. Create the policy in **report-only** mode (state `enabledForReportingButNotEnforced`).
+1. Create the policy in **report-only** mode (state `enabledForReportingButNotEnforced`). This does not work for policies that target user actions (CA005); use a pilot group for those.
 2. Let it collect sign-ins for at least two weeks, longer if the user base has seasonal patterns.
 3. Review the results in the sign-in logs (the Report-only tab per sign-in) and in the Conditional Access Insights and Reporting workbook. Look for users who would have been blocked and ask why.
 4. Test with the What If tool for typical and edge cases: guest, admin, mobile, legacy client, off-network.
 5. Enable for a pilot group. Keep it small and include IT staff.
 6. Enable for everyone. Keep the break-glass exclusion.
-7. Export the policies again and commit the change with the reason in the commit message.
+7. Export the policies again and record the change with the reason (in your private change log or private repository).
 
 Changes to an existing policy follow the same path: clone it in report-only mode, compare, then switch over.
 
@@ -82,5 +84,5 @@ Changes to an existing policy follow the same path: clone it in report-only mode
 ## Checking it with this toolkit
 
 - `Get-EntraSecurityReport.ps1` lists every policy with its state and exclusions, counts policies with exclusions, and checks whether a legacy-authentication block and an MFA policy for all users and for administrators exist.
-- `Export-ConditionalAccessPolicies.ps1` produces stable JSON so you can review changes in pull requests.
+- `Export-ConditionalAccessPolicies.ps1` produces stable JSON so you can review changes as a diff in a private repository.
 - `Get-PimEligibilityReport.ps1` shows which roles CA002 and CA008 need to cover.

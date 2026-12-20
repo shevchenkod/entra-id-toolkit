@@ -1,5 +1,4 @@
-#Requires -Version 7.2
-#Requires -Modules Microsoft.Graph.Authentication, Microsoft.Graph.Identity.SignIns
+#Requires -Version 7.4
 
 <#
 .SYNOPSIS
@@ -11,8 +10,17 @@
     real policy changes only. File names are "<slug>__<first 8 characters of the id>.json", so renaming a
     policy changes the file name but never collides with another policy.
 
-    The tenant is only read. Local files are written to the output folder. With -RemoveStale, JSON files of
-    policies that no longer exist are deleted from that folder (supports -WhatIf and -Confirm).
+    The tenant is only read. Every local write (folders, JSON files, the manifest, deletions) goes through
+    ShouldProcess, so -WhatIf creates and changes nothing.
+
+    Each folder gets a small manifest file (.entra-toolkit-manifest.json) that lists the files this script
+    wrote. -RemoveStale deletes only files that the previous run listed in that manifest and that no longer
+    match a policy. Other files in the folder are never touched.
+
+    IMPORTANT: the output contains tenant identifiers, group and user IDs, exclusions and named locations
+    (corporate IP ranges). Keep it in a private repository or a private location, never in a public one.
+
+    Requires PowerShell 7.4 or newer (uses System.Text.Json node APIs from .NET 8).
 
     Required delegated Graph permission (read-only):
       Policy.Read.All
@@ -24,10 +32,10 @@
     Also export named locations, which policies refer to by ID.
 
 .PARAMETER RemoveStale
-    Delete exported files that no longer match a policy (or named location) in the tenant.
+    Delete files listed in the previous run's manifest that no longer match a policy (or named location).
 
 .PARAMETER TenantId
-    Optional tenant ID or verified domain, for example contoso.onmicrosoft.com.
+    Optional tenant ID (GUID) or verified domain, for example contoso.onmicrosoft.com.
 
 .EXAMPLE
     ./Export-ConditionalAccessPolicies.ps1 -OutputPath ./ca-export -IncludeNamedLocations
@@ -35,10 +43,10 @@
 .EXAMPLE
     ./Export-ConditionalAccessPolicies.ps1 -OutputPath ./ca-export -RemoveStale -WhatIf
 
-    Shows which old files would be removed.
+    Shows which files would be written and which old files would be removed, without touching the disk.
 
 .OUTPUTS
-    One object per written file with the policy name, state and file path.
+    One object per policy or named location with its name, state, file path and whether it was written.
 #>
 [CmdletBinding(SupportsShouldProcess, ConfirmImpact = 'Medium')]
 param(
@@ -58,6 +66,8 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 . (Join-Path $PSScriptRoot 'lib/Common.ps1')
+
+$script:ManifestName = '.entra-toolkit-manifest.json'
 
 function ConvertTo-StableNode {
     # Recursively orders object keys and sorts arrays of plain strings (ordinal), so output is deterministic.
@@ -107,16 +117,30 @@ function Get-FileSlug {
     return "${slug}__$shortId.json"
 }
 
-function Write-StableJson {
-    param([Parameter(Mandatory)]$Item, [Parameter(Mandatory)][string]$Path)
+function ConvertTo-StableJson {
+    param([Parameter(Mandatory)]$Item)
 
     $options = [System.Text.Json.JsonSerializerOptions]::new()
     $options.WriteIndented = $true
     $options.Encoder = [System.Text.Encodings.Web.JavaScriptEncoder]::UnsafeRelaxedJsonEscaping
 
     $node = [System.Text.Json.Nodes.JsonNode]::Parse($Item.ToJsonString())
-    $json = (ConvertTo-StableNode -Node $node).ToJsonString($options)
-    [System.IO.File]::WriteAllText($Path, $json + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
+    return ((ConvertTo-StableNode -Node $node).ToJsonString($options)) + "`n"
+}
+
+function Get-PreviousManifest {
+    param([Parameter(Mandatory)][string]$Folder)
+
+    $path = Join-Path $Folder $script:ManifestName
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return @() }
+    try {
+        $manifest = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+        return @($manifest.files)
+    }
+    catch {
+        Write-Warning "Ignoring unreadable manifest ${path}: $($_.Exception.Message)"
+        return @()
+    }
 }
 
 function Export-Collection {
@@ -127,43 +151,70 @@ function Export-Collection {
         [switch]$RemoveStale
     )
 
-    New-Item -ItemType Directory -Path $Folder -Force -WhatIf:$false | Out-Null
-    $written = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $previous = Get-PreviousManifest -Folder $Folder
+    $written = [System.Collections.Generic.List[string]]::new()
+    $utf8 = [System.Text.UTF8Encoding]::new($false)
+
+    if (-not (Test-Path -LiteralPath $Folder -PathType Container)) {
+        if ($PSCmdlet.ShouldProcess($Folder, 'Create folder')) {
+            New-Item -ItemType Directory -Path $Folder -Force | Out-Null
+        }
+    }
 
     foreach ($item in $Items) {
         $fileName = Get-FileSlug -Name ([string]$item.DisplayName) -Id ([string]$item.Id)
         $path = Join-Path $Folder $fileName
-        Write-StableJson -Item $item -Path $path
-        $null = $written.Add($fileName)
+        $done = $false
+        if ($PSCmdlet.ShouldProcess($path, 'Write JSON file')) {
+            [System.IO.File]::WriteAllText($path, (ConvertTo-StableJson -Item $item), $utf8)
+            $done = $true
+        }
+        $written.Add($fileName)
 
         [pscustomobject][ordered]@{
-            Name  = $item.DisplayName
-            State = Get-OptionalProperty $item 'State'
-            File  = $path
+            Name    = $item.DisplayName
+            State   = Get-OptionalProperty $item 'State'
+            File    = $path
+            Written = $done
         }
     }
 
+    $removed = [System.Collections.Generic.List[string]]::new()
     if ($RemoveStale) {
-        foreach ($file in Get-ChildItem -LiteralPath $Folder -Filter '*.json' -File) {
-            if ($written.Contains($file.Name)) { continue }
-            if ($PSCmdlet.ShouldProcess($file.FullName, 'Remove exported file that no longer exists in the tenant')) {
-                Remove-Item -LiteralPath $file.FullName -WhatIf:$false -Confirm:$false
+        foreach ($name in $previous) {
+            if ($written.Contains($name)) { continue }
+            if ($name -ne [System.IO.Path]::GetFileName($name) -or $name -notlike '*.json') { continue }
+            $stale = Join-Path $Folder $name
+            if (-not (Test-Path -LiteralPath $stale -PathType Leaf)) { continue }
+            if ($PSCmdlet.ShouldProcess($stale, 'Remove file exported earlier that no longer exists in the tenant')) {
+                Remove-Item -LiteralPath $stale
+                $removed.Add($name)
             }
         }
     }
+
+    # Keep listing files that were not removed (for example after a declined -Confirm) so a later run can still clean them.
+    $keep = @($written) + @($previous | Where-Object { $_ -notin $written -and $_ -notin $removed -and (Test-Path -LiteralPath (Join-Path $Folder $_) -PathType Leaf) })
+    $manifestPath = Join-Path $Folder $script:ManifestName
+    if ($PSCmdlet.ShouldProcess($manifestPath, 'Write manifest of exported files')) {
+        $manifest = [ordered]@{ files = @($keep | Sort-Object -Unique) } | ConvertTo-Json
+        [System.IO.File]::WriteAllText($manifestPath, $manifest + "`n", $utf8)
+    }
 }
 
+Assert-ToolkitCommand -Name 'Connect-MgGraph', 'Get-MgContext', 'Get-MgIdentityConditionalAccessPolicy', 'Get-MgIdentityConditionalAccessNamedLocation'
 $null = Connect-ToolkitGraph -Scopes @('Policy.Read.All') -TenantId $TenantId
 
 $OutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
-New-Item -ItemType Directory -Path $OutputPath -Force -WhatIf:$false | Out-Null
 
 $policies = @(Get-MgIdentityConditionalAccessPolicy -All)
 Export-Collection -Items $policies -Folder (Join-Path $OutputPath 'policies') -RemoveStale:$RemoveStale
-Write-Information -InformationAction Continue "Exported $($policies.Count) Conditional Access policies to $(Join-Path $OutputPath 'policies')"
+Write-Information -InformationAction Continue "Processed $($policies.Count) Conditional Access policies for $(Join-Path $OutputPath 'policies')"
 
 if ($IncludeNamedLocations) {
     $locations = @(Get-MgIdentityConditionalAccessNamedLocation -All)
     Export-Collection -Items $locations -Folder (Join-Path $OutputPath 'named-locations') -RemoveStale:$RemoveStale
-    Write-Information -InformationAction Continue "Exported $($locations.Count) named locations to $(Join-Path $OutputPath 'named-locations')"
+    Write-Information -InformationAction Continue "Processed $($locations.Count) named locations for $(Join-Path $OutputPath 'named-locations')"
 }
+
+Write-Information -InformationAction Continue 'Reminder: this export contains tenant identifiers, exclusions and IP ranges. Store it privately.'

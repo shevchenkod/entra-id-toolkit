@@ -10,7 +10,7 @@ Licensing note: PIM for directory roles needs Microsoft Entra ID P2 or Microsoft
 2. **Least privilege.** Pick the narrowest role that does the job. Global Administrator is rarely the answer. Look for a service-specific role (Exchange Administrator, User Administrator, Helpdesk Administrator, and so on).
 3. **Separate accounts.** Administrators use a dedicated admin account for privileged work, cloud-only, with no mailbox and no licenses beyond what is needed. The daily account has no admin roles.
 4. **Every activation is explained.** A justification, and a ticket number where you have a ticket system.
-5. **Review regularly.** Access that nobody has reviewed is access that nobody owns.
+5. **Review on a schedule, with a named reviewer.** Each privileged role has an owner (a person or a team lead, not a shared mailbox) who confirms the eligible list every quarter for the top roles and every six months for the rest. See "Access reviews" below.
 
 ## Permanent assignments: the exceptions
 
