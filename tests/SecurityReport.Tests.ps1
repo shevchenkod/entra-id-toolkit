@@ -116,6 +116,37 @@ Describe 'Get-EntraSecurityReport.ps1' {
         $result = Invoke-Report
         $result.Results.'Role assignments, eligible' | Should -Be 'Unavailable'
         $result.Results.'Role assignments, active' | Should -Be 2
+        # A count over active AND eligible assignments must not be shown as a number when half of the data is missing.
+        $result.Results.'Distinct users holding a role (active or eligible) without MFA registration' | Should -Be 'Unavailable'
+    }
+
+    It 'handles workload identity policies that have no Users condition' {
+        Mock Get-MgIdentityConditionalAccessPolicy {
+            [pscustomobject]@{
+                Id = 'p-workload'; DisplayName = 'Workload policy'; State = 'enabled'; ModifiedDateTime = $null
+                Conditions = [pscustomobject]@{
+                    Users = $null; Applications = $null; ClientAppTypes = @('all')
+                    ClientApplications = [pscustomobject]@{ IncludeServicePrincipals = @('sp-1'); ExcludeServicePrincipals = @('sp-2') }
+                }
+                GrantControls = [pscustomobject]@{ BuiltInControls = @('block'); Operator = 'OR'; AuthenticationStrength = $null }
+            }
+            [pscustomobject]@{
+                Id = 'p-user'; DisplayName = 'User policy'; State = 'enabled'; ModifiedDateTime = $null
+                Conditions = [pscustomobject]@{
+                    Users = [pscustomobject]@{ IncludeUsers = @('All'); ExcludeUsers = @(); IncludeGroups = @(); ExcludeGroups = @(); IncludeRoles = @(); ExcludeRoles = @() }
+                    Applications = [pscustomobject]@{ IncludeApplications = @('All') }; ClientAppTypes = @('all'); ClientApplications = $null
+                }
+                GrantControls = [pscustomobject]@{ BuiltInControls = @('mfa'); Operator = 'OR'; AuthenticationStrength = $null }
+            }
+        }
+        $result = Invoke-Report
+        $result.UnavailableChecks | Should -BeNullOrEmpty
+        $result.Results.'Conditional Access policies: on' | Should -Be 2
+        $rows = Import-Csv (Join-Path $result.RunFolder 'conditional-access-summary.csv')
+        ($rows | Where-Object Name -eq 'Workload policy').Target | Should -Be 'WorkloadIdentities'
+        ($rows | Where-Object Name -eq 'User policy').Target | Should -Be 'Users'
+        $result.Results.'Heuristic: MFA for all users and all apps' | Should -Be 'yes'
+        $result.Results.'Heuristic: legacy authentication blocked for all users' | Should -Be 'NOT FOUND'
     }
 
     It 'keeps each run separate: a later run without findings does not inherit the earlier CSV' {

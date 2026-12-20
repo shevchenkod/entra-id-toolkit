@@ -14,8 +14,9 @@
     ShouldProcess, so -WhatIf creates and changes nothing.
 
     Each folder gets a small manifest file (.entra-toolkit-manifest.json) that lists the files this script
-    wrote. -RemoveStale deletes only files that the previous run listed in that manifest and that no longer
-    match a policy. Other files in the folder are never touched.
+    wrote and the tenant ID it belongs to. -RemoveStale deletes only files that an earlier run of this script
+    wrote and that no longer match a policy. Other files in the folder are never touched. A folder that holds
+    an export of another tenant is refused, so use one output folder per tenant.
 
     IMPORTANT: the output contains tenant identifiers, group and user IDs, exclusions and named locations
     (corporate IP ranges). Keep it in a private repository or a private location, never in a public one.
@@ -131,16 +132,32 @@ function ConvertTo-StableJson {
 function Get-PreviousManifest {
     param([Parameter(Mandatory)][string]$Folder)
 
+    $result = [pscustomobject]@{ Exists = $false; Files = @(); TenantId = $null }
     $path = Join-Path $Folder $script:ManifestName
-    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return @() }
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $result }
     try {
         $manifest = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
-        return @($manifest.files)
+        $result.Exists = $true
+        $result.Files = @($manifest.files | Where-Object { $_ })
+        $result.TenantId = Get-OptionalProperty $manifest 'tenantId'
     }
     catch {
         Write-Warning "Ignoring unreadable manifest ${path}: $($_.Exception.Message)"
-        return @()
     }
+    return $result
+}
+
+function Get-NextManifestFile {
+    # Files this tool owns after a run: files it listed before that still exist and were not removed, plus
+    # files it actually wrote now. A file whose write was skipped (declined prompt, -WhatIf) is never added,
+    # so a file that was not ours cannot become eligible for -RemoveStale.
+    param(
+        [AllowEmptyCollection()][string[]]$Previous = @(),
+        [AllowEmptyCollection()][string[]]$Written = @(),
+        [AllowEmptyCollection()][string[]]$Removed = @()
+    )
+
+    return @(@($Previous) + @($Written) | Where-Object { $_ -and ($_ -notin $Removed) } | Sort-Object -Unique)
 }
 
 function Export-Collection {
@@ -148,10 +165,21 @@ function Export-Collection {
     param(
         [Parameter(Mandatory)][AllowEmptyCollection()][object[]]$Items,
         [Parameter(Mandatory)][string]$Folder,
+        [Parameter(Mandatory)][string]$TenantGuid,
         [switch]$RemoveStale
     )
 
-    $previous = Get-PreviousManifest -Folder $Folder
+    $manifest = Get-PreviousManifest -Folder $Folder
+    if ($manifest.TenantId -and ([string]$manifest.TenantId -ne $TenantGuid)) {
+        throw "Folder '$Folder' holds an export from another tenant ($($manifest.TenantId)). Use a separate output folder for each tenant."
+    }
+    $allowRemove = [bool]$RemoveStale
+    if ($allowRemove -and $manifest.Exists -and -not $manifest.TenantId) {
+        Write-Warning "The manifest in '$Folder' does not record a tenant, so -RemoveStale is skipped for this run. A normal run adds the tenant."
+        $allowRemove = $false
+    }
+
+    $current = [System.Collections.Generic.List[string]]::new()
     $written = [System.Collections.Generic.List[string]]::new()
     $utf8 = [System.Text.UTF8Encoding]::new($false)
 
@@ -164,12 +192,13 @@ function Export-Collection {
     foreach ($item in $Items) {
         $fileName = Get-FileSlug -Name ([string]$item.DisplayName) -Id ([string]$item.Id)
         $path = Join-Path $Folder $fileName
+        $current.Add($fileName)
         $done = $false
         if ($PSCmdlet.ShouldProcess($path, 'Write JSON file')) {
             [System.IO.File]::WriteAllText($path, (ConvertTo-StableJson -Item $item), $utf8)
+            $written.Add($fileName)
             $done = $true
         }
-        $written.Add($fileName)
 
         [pscustomobject][ordered]@{
             Name    = $item.DisplayName
@@ -180,9 +209,9 @@ function Export-Collection {
     }
 
     $removed = [System.Collections.Generic.List[string]]::new()
-    if ($RemoveStale) {
-        foreach ($name in $previous) {
-            if ($written.Contains($name)) { continue }
+    if ($allowRemove) {
+        foreach ($name in $manifest.Files) {
+            if ($current.Contains($name)) { continue }
             if ($name -ne [System.IO.Path]::GetFileName($name) -or $name -notlike '*.json') { continue }
             $stale = Join-Path $Folder $name
             if (-not (Test-Path -LiteralPath $stale -PathType Leaf)) { continue }
@@ -193,27 +222,28 @@ function Export-Collection {
         }
     }
 
-    # Keep listing files that were not removed (for example after a declined -Confirm) so a later run can still clean them.
-    $keep = @($written) + @($previous | Where-Object { $_ -notin $written -and $_ -notin $removed -and (Test-Path -LiteralPath (Join-Path $Folder $_) -PathType Leaf) })
+    $stillThere = @($manifest.Files | Where-Object { Test-Path -LiteralPath (Join-Path $Folder $_) -PathType Leaf })
+    $files = Get-NextManifestFile -Previous $stillThere -Written $written.ToArray() -Removed $removed.ToArray()
     $manifestPath = Join-Path $Folder $script:ManifestName
     if ($PSCmdlet.ShouldProcess($manifestPath, 'Write manifest of exported files')) {
-        $manifest = [ordered]@{ files = @($keep | Sort-Object -Unique) } | ConvertTo-Json
-        [System.IO.File]::WriteAllText($manifestPath, $manifest + "`n", $utf8)
+        $content = [ordered]@{ tenantId = $TenantGuid; files = @($files) } | ConvertTo-Json
+        [System.IO.File]::WriteAllText($manifestPath, $content + "`n", $utf8)
     }
 }
 
 Assert-ToolkitCommand -Name 'Connect-MgGraph', 'Get-MgContext', 'Get-MgIdentityConditionalAccessPolicy', 'Get-MgIdentityConditionalAccessNamedLocation'
-$null = Connect-ToolkitGraph -Scopes @('Policy.Read.All') -TenantId $TenantId
+$context = Connect-ToolkitGraph -Scopes @('Policy.Read.All') -TenantId $TenantId
+$tenantGuid = [string]$context.TenantId
 
 $OutputPath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputPath)
 
 $policies = @(Get-MgIdentityConditionalAccessPolicy -All)
-Export-Collection -Items $policies -Folder (Join-Path $OutputPath 'policies') -RemoveStale:$RemoveStale
+Export-Collection -Items $policies -Folder (Join-Path $OutputPath 'policies') -TenantGuid $tenantGuid -RemoveStale:$RemoveStale
 Write-Information -InformationAction Continue "Processed $($policies.Count) Conditional Access policies for $(Join-Path $OutputPath 'policies')"
 
 if ($IncludeNamedLocations) {
     $locations = @(Get-MgIdentityConditionalAccessNamedLocation -All)
-    Export-Collection -Items $locations -Folder (Join-Path $OutputPath 'named-locations') -RemoveStale:$RemoveStale
+    Export-Collection -Items $locations -Folder (Join-Path $OutputPath 'named-locations') -TenantGuid $tenantGuid -RemoveStale:$RemoveStale
     Write-Information -InformationAction Continue "Processed $($locations.Count) named locations for $(Join-Path $OutputPath 'named-locations')"
 }
 

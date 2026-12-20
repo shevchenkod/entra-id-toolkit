@@ -95,3 +95,13 @@ function New-TestPolicy {
     $policy | Add-Member -MemberType ScriptMethod -Name ToJsonString -Value { $json }.GetNewClosure()
     $policy
 }
+
+function Import-ScriptFunction {
+    # Defines one function from a script file without running the script (for unit tests of helpers).
+    param([Parameter(Mandatory)][string]$Path, [Parameter(Mandatory)][string]$Name)
+
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile($Path, [ref]$null, [ref]$null)
+    $function = $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $Name }, $true) | Select-Object -First 1
+    if (-not $function) { throw "Function $Name not found in $Path" }
+    Set-Item -Path "function:global:$Name" -Value ([scriptblock]::Create($function.Body.Extent.Text.Trim('{', '}')))
+}

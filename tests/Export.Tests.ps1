@@ -72,4 +72,51 @@ Describe 'Export-ConditionalAccessPolicies.ps1' -Skip:(-not ($PSVersionTable.PSV
         $null = & $script:ExportScript -OutputPath $testOut -RemoveStale -WhatIf *>$null
         (Get-ChildItem (Join-Path $testOut 'policies') -Filter 'ca002-*.json') | Should -HaveCount 1
     }
+
+    It 'refuses a folder that holds an export of another tenant and deletes nothing' {
+        $null = & $script:ExportScript -OutputPath $testOut 6>$null
+        $folder = Join-Path $testOut 'policies'
+        $before = @(Get-ChildItem $folder -Filter '*.json' -Force).Name
+
+        $testTenant = New-TestGuid
+        $testPolicies = @()
+        { & $script:ExportScript -OutputPath $testOut -RemoveStale 6>$null } | Should -Throw '*another tenant*'
+        { & $script:ExportScript -OutputPath $testOut 6>$null } | Should -Throw '*another tenant*'
+        @(Get-ChildItem $folder -Filter '*.json' -Force).Name | Should -Be $before
+    }
+
+    It 'skips -RemoveStale when an old manifest records no tenant' {
+        $null = & $script:ExportScript -OutputPath $testOut 6>$null
+        $folder = Join-Path $testOut 'policies'
+        $manifestPath = Join-Path $folder '.entra-toolkit-manifest.json'
+        $old = Get-Content $manifestPath -Raw | ConvertFrom-Json
+        @{ files = @($old.files) } | ConvertTo-Json | Set-Content $manifestPath
+
+        $testPolicies = @($testPolicies[0])
+        $null = & $script:ExportScript -OutputPath $testOut -RemoveStale -WarningAction SilentlyContinue 6>$null
+        (Get-ChildItem $folder -Filter 'ca002-*.json') | Should -HaveCount 1
+        (Get-Content $manifestPath -Raw | ConvertFrom-Json).tenantId | Should -Be $testTenant
+    }
+}
+
+Describe 'Get-NextManifestFile' -Skip:(-not ($PSVersionTable.PSVersion -ge [version]'7.4')) {
+    BeforeAll {
+        Import-ScriptFunction -Path $script:ExportScript -Name 'Get-NextManifestFile'
+    }
+
+    It 'does not take ownership of a file whose write was skipped' {
+        # "unrelated.json" exists on disk, is the name of a current policy, but the overwrite was declined.
+        $next = Get-NextManifestFile -Previous @('ours.json') -Written @('new.json') -Removed @()
+        $next | Should -Contain 'ours.json'
+        $next | Should -Contain 'new.json'
+        $next | Should -Not -Contain 'unrelated.json'
+    }
+
+    It 'drops files that were removed' {
+        Get-NextManifestFile -Previous @('a.json', 'b.json') -Written @() -Removed @('a.json') | Should -Be @('b.json')
+    }
+
+    It 'handles empty input' {
+        @(Get-NextManifestFile).Count | Should -Be 0
+    }
 }

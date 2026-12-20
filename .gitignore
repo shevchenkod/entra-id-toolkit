@@ -3,6 +3,9 @@ entra-security-report-*/
 reports/
 ca-export/
 exports/
+policies/
+named-locations/
+.entra-toolkit-manifest.json
 *.csv
 
 # Local noise

@@ -122,14 +122,16 @@ function Test-SectionOk {
 }
 
 function Write-CheckResult {
-    # Stores a result for the summary, or "Unavailable" when the check it depends on did not run.
+    # Stores a result for the summary, or "Unavailable" when any check it depends on did not run.
     param(
         [Parameter(Mandatory)][string]$Label,
-        [Parameter(Mandatory)][string]$Section,
+        [Parameter(Mandatory)][string[]]$Section,
         [Parameter(Mandatory)][scriptblock]$Value
     )
 
-    $script:counts[$Label] = if (Test-SectionOk $Section) { & $Value } else { 'Unavailable' }
+    $allOk = $true
+    foreach ($name in $Section) { if (-not (Test-SectionOk $name)) { $allOk = $false } }
+    $script:counts[$Label] = if ($allOk) { & $Value } else { 'Unavailable' }
 }
 
 function Get-LastSuccessfulSignIn {
@@ -186,7 +188,7 @@ function Resolve-DirectoryName {
     $unique = @($Id | Where-Object { $_ -match '^[0-9a-fA-F-]{36}$' } | Select-Object -Unique)
     for ($offset = 0; $offset -lt $unique.Count; $offset += 500) {
         $chunk = @($unique[$offset..([math]::Min($offset + 499, $unique.Count - 1))])
-        $body = @{ ids = $chunk; types = @('user', 'group') } | ConvertTo-Json -Compress
+        $body = @{ ids = $chunk; types = @('user', 'group', 'servicePrincipal') } | ConvertTo-Json -Compress
         $response = Invoke-MgGraphRequest -Method POST -Uri 'v1.0/directoryObjects/getByIds' -Body $body -ContentType 'application/json'
         foreach ($object in $response.value) {
             $kind = ([string]$object['@odata.type']) -replace '^#microsoft\.graph\.', ''
@@ -212,6 +214,33 @@ function Get-PolicyShape {
         Operator = if ($grant) { [string]$grant.Operator } else { '' }
         HasMfa   = ($controls.Contains('mfa') -or $controls.Contains('authenticationStrength'))
         Blocks   = $controls.Contains('block')
+    }
+}
+
+function Get-PolicyScope {
+    # Normalises who and what a Conditional Access policy targets. Workload identity policies have no
+    # "Users" condition (they use clientApplications), so every part is read defensively.
+    param([Parameter(Mandatory)]$Policy)
+
+    $conditions = $Policy.Conditions
+    $users = Get-OptionalProperty $conditions 'Users'
+    $workload = Get-OptionalProperty $conditions 'ClientApplications'
+    $applications = Get-OptionalProperty $conditions 'Applications'
+    $list = { param($Value) , @(@($Value) | Where-Object { $null -ne $_ }) }
+
+    $includeSp = & $list (Get-OptionalProperty $workload 'IncludeServicePrincipals')
+    [pscustomobject]@{
+        Target                    = if ($includeSp.Count -gt 0) { 'WorkloadIdentities' } else { 'Users' }
+        IncludeUsers              = & $list (Get-OptionalProperty $users 'IncludeUsers')
+        ExcludeUsers              = & $list (Get-OptionalProperty $users 'ExcludeUsers')
+        IncludeGroups             = & $list (Get-OptionalProperty $users 'IncludeGroups')
+        ExcludeGroups             = & $list (Get-OptionalProperty $users 'ExcludeGroups')
+        IncludeRoles              = & $list (Get-OptionalProperty $users 'IncludeRoles')
+        ExcludeRoles              = & $list (Get-OptionalProperty $users 'ExcludeRoles')
+        IncludeWorkloadIdentities = $includeSp
+        ExcludeWorkloadIdentities = & $list (Get-OptionalProperty $workload 'ExcludeServicePrincipals')
+        IncludeApplications       = & $list (Get-OptionalProperty $applications 'IncludeApplications')
+        ClientAppTypes            = & $list (Get-OptionalProperty $conditions 'ClientAppTypes')
     }
 }
 
@@ -405,8 +434,7 @@ Write-CheckResult -Label 'Active role assignments without an end date' -Section 
 Write-CheckResult -Label 'Distinct principals with an active Global Administrator assignment' -Section 'Active role assignments' -Value {
     @($activeRows | Where-Object { $_.Role -eq 'Global Administrator' } | Select-Object -ExpandProperty PrincipalId -Unique).Count
 }
-Write-CheckResult -Label 'Distinct users holding a role (active or eligible) without MFA registration' -Section 'MFA registration' -Value {
-    if (-not (Test-SectionOk 'Active role assignments')) { return 'Unavailable' }
+Write-CheckResult -Label 'Distinct users holding a role (active or eligible) without MFA registration' -Section 'MFA registration', 'Active role assignments', 'Eligible role assignments' -Value {
     @($roleRows | Where-Object { $_.PrincipalType -eq 'user' -and $_.MfaRegistered -is [bool] -and -not $_.MfaRegistered } |
             Select-Object -ExpandProperty PrincipalId -Unique).Count
 }
@@ -455,18 +483,20 @@ Invoke-ReportSection -Name 'Conditional Access policies' -Action {
         Write-Warning "Role names could not be resolved; role IDs are shown instead: $($_.Exception.Message)"
     }
 
+    $scopes = @{}
+    foreach ($policy in $policies) { $scopes[$policy.Id] = Get-PolicyScope -Policy $policy }
+
     $ids = foreach ($policy in $policies) {
-        $policy.Conditions.Users.IncludeUsers
-        $policy.Conditions.Users.ExcludeUsers
-        $policy.Conditions.Users.IncludeGroups
-        $policy.Conditions.Users.ExcludeGroups
+        $scope = $scopes[$policy.Id]
+        $scope.IncludeUsers; $scope.ExcludeUsers; $scope.IncludeGroups; $scope.ExcludeGroups
+        $scope.IncludeWorkloadIdentities; $scope.ExcludeWorkloadIdentities
     }
     $names = @{}
     try {
         $names = Resolve-DirectoryName -Id @($ids)
     }
     catch {
-        Write-Warning "User and group names could not be resolved; object IDs are shown instead: $($_.Exception.Message)"
+        Write-Warning "Names could not be resolved; object IDs are shown instead: $($_.Exception.Message)"
     }
 
     $stateLabel = @{ enabled = 'on'; disabled = 'off'; enabledForReportingButNotEnforced = 'report-only' }
@@ -475,41 +505,46 @@ Invoke-ReportSection -Name 'Conditional Access policies' -Action {
 
     $script:caRows = @(
         foreach ($policy in $policies) {
-            $scope = $policy.Conditions.Users
+            $scope = $scopes[$policy.Id]
             $shape = $shapes[$policy.Id]
             $state = [string]$policy.State
 
             [pscustomobject][ordered]@{
-                Name            = $policy.DisplayName
-                State           = if ($stateLabel.ContainsKey($state)) { $stateLabel[$state] } else { $state }
-                Modified        = Format-Date $policy.ModifiedDateTime
-                IncludeUsers    = Format-IdList -Value $scope.IncludeUsers -Names $names
-                ExcludeUsers    = Format-IdList -Value $scope.ExcludeUsers -Names $names
-                IncludeGroups   = Format-IdList -Value $scope.IncludeGroups -Names $names
-                ExcludeGroups   = Format-IdList -Value $scope.ExcludeGroups -Names $names
-                IncludeRoles    = Format-IdList -Value $scope.IncludeRoles -Names $roleNames
-                ExcludeRoles    = Format-IdList -Value $scope.ExcludeRoles -Names $roleNames
-                Applications    = ($policy.Conditions.Applications.IncludeApplications -join '; ')
-                ClientAppTypes  = ($policy.Conditions.ClientAppTypes -join '; ')
-                Grant           = ($shape.Controls -join " $($shape.Operator) ").Trim()
-                ExclusionsCount = @($scope.ExcludeUsers).Count + @($scope.ExcludeGroups).Count + @($scope.ExcludeRoles).Count
+                Name                      = $policy.DisplayName
+                State                     = if ($stateLabel.ContainsKey($state)) { $stateLabel[$state] } else { $state }
+                Target                    = $scope.Target
+                Modified                  = Format-Date $policy.ModifiedDateTime
+                IncludeUsers              = Format-IdList -Value $scope.IncludeUsers -Names $names
+                ExcludeUsers              = Format-IdList -Value $scope.ExcludeUsers -Names $names
+                IncludeGroups             = Format-IdList -Value $scope.IncludeGroups -Names $names
+                ExcludeGroups             = Format-IdList -Value $scope.ExcludeGroups -Names $names
+                IncludeRoles              = Format-IdList -Value $scope.IncludeRoles -Names $roleNames
+                ExcludeRoles              = Format-IdList -Value $scope.ExcludeRoles -Names $roleNames
+                IncludeWorkloadIdentities = Format-IdList -Value $scope.IncludeWorkloadIdentities -Names $names
+                ExcludeWorkloadIdentities = Format-IdList -Value $scope.ExcludeWorkloadIdentities -Names $names
+                Applications              = ($scope.IncludeApplications -join '; ')
+                ClientAppTypes            = ($scope.ClientAppTypes -join '; ')
+                Grant                     = ($shape.Controls -join " $($shape.Operator) ").Trim()
+                ExclusionsCount           = $scope.ExcludeUsers.Count + $scope.ExcludeGroups.Count + $scope.ExcludeRoles.Count + $scope.ExcludeWorkloadIdentities.Count
             }
         }
     )
     $null = Export-ToolkitCsv -Rows @($script:caRows | Sort-Object -Property State, Name) -Path (Join-Path $script:runFolder 'conditional-access-summary.csv')
 
-    # Heuristic checks. They look at policy shape only and cannot prove a policy is effective.
+    # Heuristic checks. They look at the shape of user-targeted policies only (workload identity policies are
+    # left out) and cannot prove a policy is effective.
     $enabled = @($policies | Where-Object { [string]$_.State -eq 'enabled' })
-    $allUsers = @($enabled | Where-Object { $_.Conditions.Users.IncludeUsers -contains 'All' })
+    $userPolicies = @($enabled | Where-Object { $scopes[$_.Id].Target -eq 'Users' })
+    $allUsers = @($userPolicies | Where-Object { $scopes[$_.Id].IncludeUsers -contains 'All' })
     $legacyBlock = @($allUsers | Where-Object {
-            $types = @($_.Conditions.ClientAppTypes)
+            $types = $scopes[$_.Id].ClientAppTypes
             ($types -contains 'exchangeActiveSync') -and ($types -contains 'other') -and $shapes[$_.Id].Blocks
         })
     $mfaAll = @($allUsers | Where-Object {
-            ($_.Conditions.Applications.IncludeApplications -contains 'All') -and $shapes[$_.Id].HasMfa
+            ($scopes[$_.Id].IncludeApplications -contains 'All') -and $shapes[$_.Id].HasMfa
         })
-    $mfaAdmins = @($enabled | Where-Object {
-            @($_.Conditions.Users.IncludeRoles).Count -gt 0 -and $shapes[$_.Id].HasMfa
+    $mfaAdmins = @($userPolicies | Where-Object {
+            $scopes[$_.Id].IncludeRoles.Count -gt 0 -and $shapes[$_.Id].HasMfa
         })
 
     $script:caHeuristics = @{
