@@ -1,0 +1,17 @@
+# Generated reports contain real tenant data - never commit them
+entra-security-report-*/
+reports/
+ca-export/
+exports/
+*.csv
+
+# Local noise
+*.log
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.env
+*.pfx
+*.pem
+*.key
