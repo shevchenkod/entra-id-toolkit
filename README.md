@@ -15,7 +15,7 @@
 
 <div align="center">
 
-| 📜 **4 scripts** | 🔍 **6 audit areas** | ✅ **47 Pester tests** | 🖥️ **Windows and Linux CI** | 🔒 **Read-only reports** |
+| 📜 **4 scripts** | 🔍 **6 audit areas** | ✅ **52 Pester tests** | 🖥️ **Windows and Linux CI** | 🔒 **Read-only reports** |
 |:-:|:-:|:-:|:-:|:-:|
 
 </div>
