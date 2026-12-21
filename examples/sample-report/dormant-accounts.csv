@@ -1,0 +1,5 @@
+"UserPrincipalName","DisplayName","UserType","AccountEnabled","Created","LastSuccessfulSignIn","Category","DaysSinceSuccessfulSignIn"
+"breakglass01@contoso.onmicrosoft.com","Emergency Access 01","Member","True","2025-01-20","","NoSuccessfulSignInRecorded",""
+"former.sales@contoso.onmicrosoft.com","Former Sales Lead","Member","True","2025-11-16","2026-05-25","Stale","210"
+"old.intern@contoso.onmicrosoft.com","Old Intern Account","Member","True","2025-11-16","2026-07-24","Stale","150"
+"vendor.guest@contoso.onmicrosoft.com","'=Vendor Support","Guest","True","2025-11-16","2026-09-17","Stale","95"

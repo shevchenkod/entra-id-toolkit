@@ -36,7 +36,7 @@ jobs:
       - name: PSScriptAnalyzer
         shell: pwsh
         run: |
-          $findings = Invoke-ScriptAnalyzer -Path ./scripts -Recurse
+          $findings = @(Invoke-ScriptAnalyzer -Path ./scripts -Recurse) + @(Invoke-ScriptAnalyzer -Path ./examples -Recurse)
           $findings | Format-Table RuleName, Severity, ScriptName, Line, Message -AutoSize -Wrap
           if ($findings) { throw "PSScriptAnalyzer reported $(@($findings).Count) finding(s)." }
 
@@ -49,6 +49,13 @@ jobs:
           $config.Run.Exit = $true
           $config.Output.Verbosity = 'Detailed'
           Invoke-Pester -Configuration $config
+
+      - name: Demo report against the synthetic tenant
+        shell: pwsh
+        run: |
+          $result = ./examples/Invoke-DemoReport.ps1 -OutputPath (Join-Path $env:RUNNER_TEMP 'demo')
+          if ($result.UnavailableChecks) { throw "Demo report has unavailable checks: $($result.UnavailableChecks -join '; ')" }
+          Get-Content (Join-Path $result.RunFolder 'summary.md')
 
   markdown:
     name: markdownlint

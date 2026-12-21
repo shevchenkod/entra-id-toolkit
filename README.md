@@ -24,10 +24,43 @@
 
 ## 👀 What the report looks like
 
-`Get-EntraSecurityReport.ps1` writes one CSV per topic and a `summary.md` into a new timestamped folder. This is an example with **synthetic data**. A check that could not run shows `Unavailable`, never zero.
+`Get-EntraSecurityReport.ps1` writes one CSV per topic and a `summary.md` into a new timestamped folder. The table below is the real output of the unchanged script, run against a **synthetic tenant** with [`examples/Invoke-DemoReport.ps1`](examples/Invoke-DemoReport.ps1): 30 users, three guests, privileged roles, app credentials and five Conditional Access policies. CI regenerates it on every push. Full output: [`examples/sample-report/`](examples/sample-report/).
 
 | Check | Result |
 | --- | --- |
+| Enabled users without MFA registration | 5 |
+| Administrators without MFA registration | 1 |
+| Accounts with last successful sign-in older than 90 days | 3 |
+| Accounts older than 90 days with no successful sign-in recorded (unknown activity) | 1 |
+| Guest accounts | 3 |
+| Guest invitations still pending | 1 |
+| Role assignments, active | 4 |
+| Role assignments, eligible | 3 |
+| Active role assignments without an end date | 3 |
+| Distinct principals with an active Global Administrator assignment | 3 |
+| Distinct users holding a role (active or eligible) without MFA registration | 2 |
+| Credentials expired | 1 |
+| Credentials expiring within 30 days | 1 |
+| Credentials valid (not listed) | 2 |
+| Conditional Access policies: on | 3 |
+| Conditional Access policies: report-only | 1 |
+| Conditional Access policies: off | 1 |
+| Conditional Access policies with exclusions | 3 |
+| Heuristic: legacy authentication blocked for all users | yes |
+| Heuristic: MFA for all users and all apps | NOT FOUND |
+| Heuristic: MFA for administrator roles | yes |
+
+What it caught in the demo tenant: an administrator without MFA, two dormant accounts (last successful sign-in 150 and 210 days ago), a guest invitation never accepted, an expired app secret, a spreadsheet formula in a guest's display name (exported as text, not executed) and no enforced MFA policy for all users – it exists, but only in report-only mode.
+
+A check that could not run shows `Unavailable` with the reason, never zero. Heuristic checks look at the shape of Conditional Access policies only; confirm real coverage with the What If tool and the sign-in logs.
+
+Try it without a tenant:
+
+```powershell
+./examples/Invoke-DemoReport.ps1 -OutputPath ./demo-output
+```
+
+--- | --- |
 | Enabled users without MFA registration | 14 |
 | Administrators without MFA registration | 0 |
 | Accounts with last successful sign-in older than 90 days | 37 |

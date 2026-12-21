@@ -1,0 +1,8 @@
+"Role","PrincipalType","Principal","UserPrincipalName","PrincipalId","State","AssignmentType","MemberType","Scope","Start","End","Permanent","DaysToExpiry","MfaRegistered"
+"Exchange Administrator","user","Ben Admin","","admin.ben","Active","Assigned","Direct","/","","2026-12-26","False","4","False"
+"Global Administrator","user","Anna Admin","","admin.anna","Active","Assigned","Direct","/","","","True",,"True"
+"Global Administrator","user","Ben Admin","","admin.ben","Active","Assigned","Direct","/","","","True",,"False"
+"Global Administrator","user","Emergency Access 01","","breakglass01","Active","Assigned","Direct","/","","","True",,"True"
+"Helpdesk Administrator","user","Staff Member 15","","user15","Eligible","Eligible","Direct","/","","","True",,"False"
+"Security Administrator","user","Anna Admin","","admin.anna","Eligible","Eligible","Direct","/","","2027-06-19","False","179","True"
+"User Administrator","user","Staff Member 03","","user03","Eligible","Eligible","Direct","/","","2027-03-21","False","89","True"

@@ -1,0 +1,6 @@
+"UserPrincipalName","DisplayName","UserType","IsAdmin","IsMfaCapable","MethodsRegistered"
+"admin.ben@contoso.onmicrosoft.com","Ben Admin","member","True","False",""
+"former.sales@contoso.onmicrosoft.com","Former Sales Lead","member","False","False",""
+"old.intern@contoso.onmicrosoft.com","Old Intern Account","member","False","False",""
+"user07@contoso.onmicrosoft.com","Staff Member 07","member","False","False",""
+"user15@contoso.onmicrosoft.com","Staff Member 15","member","False","False",""

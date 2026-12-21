@@ -1,0 +1,4 @@
+"UserPrincipalName","DisplayName","Mail","AccountEnabled","InvitationState","Created","LastSuccessfulSignIn"
+"partner.guest@contoso.onmicrosoft.com","Partner Consultant","partner.guest@contoso.onmicrosoft.com","True","Accepted","2025-11-16","2026-12-09"
+"auditor.guest@contoso.onmicrosoft.com","External Auditor","auditor.guest@contoso.onmicrosoft.com","True","PendingAcceptance","2026-11-11",""
+"vendor.guest@contoso.onmicrosoft.com","'=Vendor Support","vendor.guest@contoso.onmicrosoft.com","True","Accepted","2025-11-16","2026-09-17"

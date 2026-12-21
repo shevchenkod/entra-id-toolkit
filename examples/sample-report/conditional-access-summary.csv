@@ -1,0 +1,6 @@
+"Name","State","Target","Modified","IncludeUsers","ExcludeUsers","IncludeGroups","ExcludeGroups","IncludeRoles","ExcludeRoles","IncludeWorkloadIdentities","ExcludeWorkloadIdentities","Applications","ClientAppTypes","Grant","ExclusionsCount"
+"CA004 Require compliant device for admins","off","Users","2025-11-16","","","","","Global Administrator","","","","All","all","compliantDevice","0"
+"CA001 Block legacy authentication","on","Users","2026-06-04","All","breakglass01","","","","","","","All","exchangeActiveSync; other","block","1"
+"CA002 Require MFA for administrators","on","Users","2026-08-23","","breakglass01","","","Global Administrator","","","","All","all","mfa","1"
+"CA005 Block guests from admin portals","on","Users","2026-10-22","GuestsOrExternalUsers","","","","","","","","All","all","block","0"
+"CA003 Require MFA for all users","report-only","Users","2026-12-15","All","breakglass01","","grp-mfa-pilot-exempt","","","","","All","all","mfa","2"

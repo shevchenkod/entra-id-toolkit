@@ -18,3 +18,6 @@ Thumbs.db
 *.pfx
 *.pem
 *.key
+
+# The sample report produced from the synthetic demo tenant is committed on purpose
+!examples/sample-report/*.csv
