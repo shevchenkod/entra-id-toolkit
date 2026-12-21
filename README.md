@@ -50,7 +50,7 @@
 | Heuristic: MFA for all users and all apps | NOT FOUND |
 | Heuristic: MFA for administrator roles | yes |
 
-What it caught in the demo tenant: an administrator without MFA, two dormant accounts (last successful sign-in 150 and 210 days ago), a guest invitation never accepted, an expired app secret, a spreadsheet formula in a guest's display name (exported as text, not executed) and no enforced MFA policy for all users – it exists, but only in report-only mode.
+What it caught in the demo tenant: an administrator without MFA, three dormant accounts (last successful sign-in 95 to 210 days ago, one of them a guest), an emergency account with no successful sign-in on record, a guest invitation never accepted, an expired app secret, a spreadsheet formula in a guest's display name (exported as text, not executed) and no enforced MFA policy for all users – it exists, but only in report-only mode.
 
 A check that could not run shows `Unavailable` with the reason, never zero. Heuristic checks look at the shape of Conditional Access policies only; confirm real coverage with the What If tool and the sign-in logs.
 
@@ -59,26 +59,6 @@ Try it without a tenant:
 ```powershell
 ./examples/Invoke-DemoReport.ps1 -OutputPath ./demo-output
 ```
-
---- | --- |
-| Enabled users without MFA registration | 14 |
-| Administrators without MFA registration | 0 |
-| Accounts with last successful sign-in older than 90 days | 37 |
-| Accounts older than 90 days with no successful sign-in recorded (unknown activity) | 9 |
-| Guest accounts | 52 |
-| Guest invitations still pending | 11 |
-| Role assignments, active | 8 |
-| Role assignments, eligible | Unavailable |
-| Active role assignments without an end date | 3 |
-| Distinct users holding a role (active or eligible) without MFA registration | Unavailable |
-| Credentials expired | 2 |
-| Credentials expiring within 30 days | 4 |
-| Conditional Access policies: on / report-only / off | 12 / 2 / 1 |
-| Heuristic: legacy authentication blocked for all users | yes |
-| Heuristic: MFA for all users and all apps | NOT FOUND |
-
-> **Unavailable checks:** Eligible role assignments – the tenant is not licensed for PIM.
-> Heuristic checks look at the shape of Conditional Access policies only. Confirm real coverage with the What If tool and the sign-in logs.
 
 ---
 
