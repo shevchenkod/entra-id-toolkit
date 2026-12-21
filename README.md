@@ -1,28 +1,12 @@
-<div align="center">
+# Microsoft Entra ID Toolkit
 
-# 🛡️ Microsoft Entra ID Toolkit
+Audit identity security, review privileged access and track Conditional Access changes with PowerShell.
 
-**Audit identity security, review privileged access and track Conditional Access changes with PowerShell.**
-
-![PowerShell](https://img.shields.io/badge/PowerShell-7.4-5391FE?style=for-the-badge&logo=powershell&logoColor=white)
-![Microsoft Graph](https://img.shields.io/badge/Microsoft_Graph-SDK_2.x-0078D4?style=for-the-badge&logo=microsoft&logoColor=white)
-![Entra ID](https://img.shields.io/badge/Entra_ID-Audit_and_PIM-0078D4?style=for-the-badge&logo=microsoftazure&logoColor=white)
-![Pester](https://img.shields.io/badge/Tests-Pester_5-2E7D32?style=for-the-badge)
-[![CI](https://img.shields.io/github/actions/workflow/status/shevchenkod/entra-id-toolkit/ci.yml?branch=main&style=for-the-badge&label=CI)](https://github.com/shevchenkod/entra-id-toolkit/actions/workflows/ci.yml)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg?style=for-the-badge)](LICENSE)
-
-</div>
-
-<div align="center">
-
-| 📜 **4 scripts** | 🔍 **6 audit areas** | ✅ **52 Pester tests** | 🖥️ **Windows and Linux CI** | 🔒 **Read-only reports** |
-|:-:|:-:|:-:|:-:|:-:|
-
-</div>
+[![CI](https://img.shields.io/github/actions/workflow/status/shevchenkod/entra-id-toolkit/ci.yml?branch=main&label=CI)](https://github.com/shevchenkod/entra-id-toolkit/actions/workflows/ci.yml) [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
 ---
 
-## 👀 What the report looks like
+## What the report looks like
 
 `Get-EntraSecurityReport.ps1` writes one CSV per topic and a `summary.md` into a new timestamped folder. The table below is the real output of the unchanged script, run against a **synthetic tenant** with [`examples/Invoke-DemoReport.ps1`](examples/Invoke-DemoReport.ps1): 30 users, three guests, privileged roles, app credentials and five Conditional Access policies. CI regenerates it on every push. Full output: [`examples/sample-report/`](examples/sample-report/).
 
@@ -50,7 +34,7 @@
 | Heuristic: MFA for all users and all apps | NOT FOUND |
 | Heuristic: MFA for administrator roles | yes |
 
-What it caught in the demo tenant: an administrator without MFA, three dormant accounts (last successful sign-in 95 to 210 days ago, one of them a guest), an emergency account with no successful sign-in on record, a guest invitation never accepted, an expired app secret, a spreadsheet formula in a guest's display name (exported as text, not executed) and no enforced MFA policy for all users – it exists, but only in report-only mode.
+What it caught in the demo tenant: an administrator without MFA registration, three dormant accounts (last successful sign-in 95 to 210 days ago, one of them a guest), an emergency account with no successful sign-in on record, a guest invitation never accepted, an expired app secret, a spreadsheet formula in a guest's display name (exported as text, not executed) and no enforced MFA policy for all users – it exists, but only in report-only mode.
 
 A check that could not run shows `Unavailable` with the reason, never zero. Heuristic checks look at the shape of Conditional Access policies only; confirm real coverage with the What If tool and the sign-in logs.
 
@@ -62,7 +46,7 @@ Try it without a tenant:
 
 ---
 
-## 🏗️ How an audit run works
+## How an audit run works
 
 ```mermaid
 graph TB
@@ -91,7 +75,7 @@ Each check runs on its own. If one fails, for example because of a missing licen
 
 ---
 
-## 📜 Scripts
+## Scripts
 
 | Script | What it does | Changes the tenant? |
 | --- | --- | --- |
@@ -104,7 +88,7 @@ Every script has full help: `Get-Help ./scripts/Get-EntraSecurityReport.ps1 -Ful
 
 ---
 
-## 🚀 Quick start
+## Quick start
 
 ```powershell
 git clone https://github.com/shevchenkod/entra-id-toolkit.git
@@ -127,7 +111,7 @@ cd entra-id-toolkit
 
 `-TenantId` accepts a tenant GUID or a verified domain. A GUID is checked against the tenant of the Graph session, so a session that belongs to another tenant is never reused by mistake.
 
-## 📦 Requirements
+## Requirements
 
 - PowerShell 7.2 or newer. `Export-ConditionalAccessPolicies.ps1` needs PowerShell 7.4 or newer.
 - Microsoft Graph PowerShell SDK v2. Install only what is needed:
@@ -143,7 +127,7 @@ Install-Module Microsoft.Graph.Authentication, Microsoft.Graph.Users, Microsoft.
 
 Tested with PowerShell 7.6 and Microsoft Graph PowerShell SDK 2.34 (unit tests with mocked Graph cmdlets). Other SDK versions are untested; please report problems.
 
-## 🔐 Permissions (least privilege)
+## Permissions (least privilege)
 
 All scripts use delegated permissions and request only what they need. Reports ask for read scopes only.
 
@@ -158,7 +142,7 @@ The signed-in account also needs a suitable Entra role. For the reports, Global 
 
 ---
 
-## 📋 What the audit reports
+## What the audit reports
 
 | File | Content |
 | --- | --- |
@@ -172,7 +156,7 @@ The signed-in account also needs a suitable Entra role. For the reports, Global 
 
 Dormant accounts use the last successful sign-in, so failed attempts such as password spraying do not make an account look active. Counts for privileged users are distinct accounts, not assignments.
 
-## 🧯 Safety notes
+## Safety notes
 
 - The reports are read-only. They request read scopes and never write to the tenant.
 - `Request-PimRoleActivation.ps1` supports `-WhatIf` and `-Confirm`. Lookups still run under `-WhatIf`, the activation request does not.
@@ -182,7 +166,7 @@ Dormant accounts use the last successful sign-in, so failed attempts such as pas
 - No secrets are stored or accepted on the command line. Authentication is interactive. For unattended runs use an app registration with a certificate and application permissions, and keep the certificate in a vault.
 - Sign-in activity is a best-effort signal. Service-only accounts and rarely used break-glass accounts can look dormant. Review before disabling anything.
 
-## 🧪 Tests and CI
+## Tests and CI
 
 Pester tests in `tests/` run the scripts against mocked Graph cmdlets: no tenant and no Graph modules are needed.
 
@@ -194,10 +178,10 @@ Invoke-ScriptAnalyzer -Path ./scripts -Recurse
 
 The GitHub Actions workflow runs PSScriptAnalyzer and Pester on Windows and Linux, markdownlint and gitleaks, with pinned action versions and read-only repository permissions. The tests include regression cases for failed checks (`Unavailable` instead of zero), `-WhatIf`, tenant mismatch and workload identity policies.
 
-## 🤝 Contributing
+## Contributing
 
 Issues and pull requests are welcome. Keep scripts read-only by default, add `SupportsShouldProcess` to anything that changes state, add or update a test, and keep tenant-specific values out of examples (use `contoso.onmicrosoft.com` and similar placeholders).
 
-## 📄 License
+## License
 
 MIT, see [LICENSE](LICENSE). This project is not affiliated with or endorsed by Microsoft. Microsoft and Entra are trademarks of the Microsoft group of companies.
