@@ -174,8 +174,14 @@ function Export-Collection {
         throw "Folder '$Folder' holds an export from another tenant ($($manifest.TenantId)). Use a separate output folder for each tenant."
     }
     $allowRemove = [bool]$RemoveStale
-    if ($allowRemove -and $manifest.Exists -and -not $manifest.TenantId) {
-        Write-Warning "The manifest in '$Folder' does not record a tenant, so -RemoveStale is skipped for this run. A normal run adds the tenant."
+    $adoptPrevious = $true
+    if ($manifest.Exists -and -not $manifest.TenantId) {
+        # An old manifest without a tenant could belong to any tenant. Do not adopt its files: only files this
+        # run writes become owned by the current tenant, and nothing is deleted.
+        $adoptPrevious = $false
+        if ($allowRemove) {
+            Write-Warning "The manifest in '$Folder' does not record a tenant, so -RemoveStale is skipped and its files are not adopted. Files written by this run are recorded for tenant $TenantGuid."
+        }
         $allowRemove = $false
     }
 
@@ -222,7 +228,10 @@ function Export-Collection {
         }
     }
 
-    $stillThere = @($manifest.Files | Where-Object { Test-Path -LiteralPath (Join-Path $Folder $_) -PathType Leaf })
+    $stillThere = if ($adoptPrevious) {
+        @($manifest.Files | Where-Object { Test-Path -LiteralPath (Join-Path $Folder $_) -PathType Leaf })
+    }
+    else { @() }
     $files = Get-NextManifestFile -Previous $stillThere -Written $written.ToArray() -Removed $removed.ToArray()
     $manifestPath = Join-Path $Folder $script:ManifestName
     if ($PSCmdlet.ShouldProcess($manifestPath, 'Write manifest of exported files')) {

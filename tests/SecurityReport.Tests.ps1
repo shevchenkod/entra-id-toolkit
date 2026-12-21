@@ -149,6 +149,52 @@ Describe 'Get-EntraSecurityReport.ps1' {
         $result.Results.'Heuristic: legacy authentication blocked for all users' | Should -Be 'NOT FOUND'
     }
 
+    It 'counts excluded applications and excluded locations as exclusions, and tolerates policies without them' {
+        $users = [pscustomobject]@{ IncludeUsers = @('All'); ExcludeUsers = @(); IncludeGroups = @(); ExcludeGroups = @(); IncludeRoles = @(); ExcludeRoles = @() }
+        $grant = [pscustomobject]@{ BuiltInControls = @('mfa'); Operator = 'OR'; AuthenticationStrength = $null }
+        Mock Get-MgIdentityConditionalAccessPolicy {
+            [pscustomobject]@{
+                Id = 'p-apps'; DisplayName = 'Excluded app'; State = 'enabled'; ModifiedDateTime = $null; GrantControls = $grant
+                Conditions = [pscustomobject]@{
+                    Users = $users; ClientAppTypes = @('all'); ClientApplications = $null
+                    Applications = [pscustomobject]@{ IncludeApplications = @('All'); ExcludeApplications = @('app-x', 'app-y') }
+                }
+            }
+            [pscustomobject]@{
+                Id = 'p-loc'; DisplayName = 'Excluded location'; State = 'enabled'; ModifiedDateTime = $null; GrantControls = $grant
+                Conditions = [pscustomobject]@{
+                    Users = $users; ClientAppTypes = @('all'); ClientApplications = $null
+                    Applications = [pscustomobject]@{ IncludeApplications = @('All') }
+                    Locations = [pscustomobject]@{ IncludeLocations = @('All'); ExcludeLocations = @('AllTrusted') }
+                }
+            }
+            [pscustomobject]@{
+                Id = 'p-none'; DisplayName = 'No exclusions'; State = 'enabled'; ModifiedDateTime = $null; GrantControls = $grant
+                Conditions = [pscustomobject]@{
+                    Users = $users; ClientAppTypes = @('all'); ClientApplications = $null
+                    Applications = [pscustomobject]@{ IncludeApplications = @('All') }; Locations = $null
+                }
+            }
+            [pscustomobject]@{
+                Id = 'p-workload'; DisplayName = 'Workload no apps or locations'; State = 'enabled'; ModifiedDateTime = $null; GrantControls = $grant
+                Conditions = [pscustomobject]@{
+                    Users = $null; Applications = $null; Locations = $null; ClientAppTypes = @('all')
+                    ClientApplications = [pscustomobject]@{ IncludeServicePrincipals = @('sp-1'); ExcludeServicePrincipals = @() }
+                }
+            }
+        }
+        $result = Invoke-Report
+        $result.UnavailableChecks | Should -BeNullOrEmpty
+        $rows = Import-Csv (Join-Path $result.RunFolder 'conditional-access-summary.csv')
+        [int]($rows | Where-Object Name -eq 'Excluded app').ExclusionsCount | Should -Be 2
+        ($rows | Where-Object Name -eq 'Excluded app').ExcludeApplications | Should -Be 'app-x; app-y'
+        [int]($rows | Where-Object Name -eq 'Excluded location').ExclusionsCount | Should -Be 1
+        ($rows | Where-Object Name -eq 'Excluded location').ExcludeLocations | Should -Be 'AllTrusted'
+        [int]($rows | Where-Object Name -eq 'No exclusions').ExclusionsCount | Should -Be 0
+        [int]($rows | Where-Object Name -eq 'Workload no apps or locations').ExclusionsCount | Should -Be 0
+        $result.Results.'Conditional Access policies with exclusions' | Should -Be 2
+    }
+
     It 'keeps each run separate: a later run without findings does not inherit the earlier CSV' {
         $parent = Join-Path $TestDrive 'shared'
         $first = Invoke-Report -Parent $parent

@@ -55,7 +55,30 @@ jobs:
         run: |
           $result = ./examples/Invoke-DemoReport.ps1 -OutputPath (Join-Path $env:RUNNER_TEMP 'demo')
           if ($result.UnavailableChecks) { throw "Demo report has unavailable checks: $($result.UnavailableChecks -join '; ')" }
-          Get-Content (Join-Path $result.RunFolder 'summary.md')
+          $summary = Join-Path $result.RunFolder 'summary.md'
+          Get-Content $summary
+
+          # The committed sample must match what the script produces today (check table only, not the timestamp).
+          function Get-CheckTable([string]$Path) {
+              $rows = @()
+              $inTable = $false
+              foreach ($line in Get-Content $Path) {
+                  if ($line -match '^\| Check \| Result \|\s*$') { $inTable = $true }
+                  if ($inTable) {
+                      if ($line -notmatch '^\|') { break }
+                      $rows += $line.TrimEnd()
+                  }
+              }
+              $rows
+          }
+          $expected = Get-CheckTable ./examples/sample-report/summary.md
+          $actual = Get-CheckTable $summary
+          if (-not $expected -or -not $actual) { throw 'Could not find the "| Check | Result |" table in a summary.md.' }
+          $difference = Compare-Object -ReferenceObject $expected -DifferenceObject $actual -SyncWindow 0
+          if ($difference -or $expected.Count -ne $actual.Count) {
+              $difference | Format-Table -AutoSize | Out-String | Write-Host
+              throw 'examples/sample-report/summary.md is out of date. Regenerate it with examples/Invoke-DemoReport.ps1 and commit the result.'
+          }
 
   markdown:
     name: markdownlint

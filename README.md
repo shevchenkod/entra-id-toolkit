@@ -167,7 +167,7 @@ The signed-in account also needs a suitable Entra role. For the reports, Global 
 | `guest-accounts.csv` | All guests with invitation state and last successful sign-in. |
 | `role-assignments.csv` | Active and eligible directory role assignments, permanent or time-bound, with an MFA flag for users. |
 | `app-credentials.csv` | Application (optionally service principal) secrets and certificates that are expired or expire within `-CredentialWarningDays` (default 30). |
-| `conditional-access-summary.csv` | Every policy with state, target (users or workload identities), inclusions and exclusions, apps, client types and grant controls. |
+| `conditional-access-summary.csv` | Every policy with state, target (users or workload identities), inclusions and exclusions (users, groups, roles, workload identities, applications, locations), client types and grant controls. |
 | `summary.md` | Results per check, unavailable checks with reasons, and heuristic Conditional Access checks. |
 
 Dormant accounts use the last successful sign-in, so failed attempts such as password spraying do not make an account look active. Counts for privileged users are distinct accounts, not assignments.

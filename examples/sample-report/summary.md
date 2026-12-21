@@ -1,6 +1,6 @@
 # Entra ID security report
 
-- Generated (UTC): 2026-12-21 00:35
+- Generated (UTC): 2026-12-21 01:00
 - Tenant: 00000000-0000-0000-0000-00000000c0de
 - Signed in as: `auditor@contoso.onmicrosoft.com`
 - Dormant threshold: 90 days; credential warning window: 30 days

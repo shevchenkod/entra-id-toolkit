@@ -13,7 +13,7 @@
       - Guest accounts
       - Directory role assignments, active and eligible (PIM), with an MFA flag per user
       - Application (and optionally service principal) secrets and certificates that are expired or expiring
-      - Conditional Access policies summary: state, included and excluded users, groups and roles
+      - Conditional Access policies summary: state, included and excluded users, groups, roles, applications and locations
 
     The script never changes anything in the tenant. If one check fails (for example because a license is
     missing) it is reported as "Unavailable" in the summary, never as zero, and the remaining checks still run.
@@ -226,6 +226,7 @@ function Get-PolicyScope {
     $users = Get-OptionalProperty $conditions 'Users'
     $workload = Get-OptionalProperty $conditions 'ClientApplications'
     $applications = Get-OptionalProperty $conditions 'Applications'
+    $locations = Get-OptionalProperty $conditions 'Locations'
     $list = { param($Value) , @(@($Value) | Where-Object { $null -ne $_ }) }
 
     $includeSp = & $list (Get-OptionalProperty $workload 'IncludeServicePrincipals')
@@ -240,6 +241,8 @@ function Get-PolicyScope {
         IncludeWorkloadIdentities = $includeSp
         ExcludeWorkloadIdentities = & $list (Get-OptionalProperty $workload 'ExcludeServicePrincipals')
         IncludeApplications       = & $list (Get-OptionalProperty $applications 'IncludeApplications')
+        ExcludeApplications       = & $list (Get-OptionalProperty $applications 'ExcludeApplications')
+        ExcludeLocations          = & $list (Get-OptionalProperty $locations 'ExcludeLocations')
         ClientAppTypes            = & $list (Get-OptionalProperty $conditions 'ClientAppTypes')
     }
 }
@@ -523,9 +526,12 @@ Invoke-ReportSection -Name 'Conditional Access policies' -Action {
                 IncludeWorkloadIdentities = Format-IdList -Value $scope.IncludeWorkloadIdentities -Names $names
                 ExcludeWorkloadIdentities = Format-IdList -Value $scope.ExcludeWorkloadIdentities -Names $names
                 Applications              = ($scope.IncludeApplications -join '; ')
+                ExcludeApplications       = ($scope.ExcludeApplications -join '; ')
+                ExcludeLocations          = ($scope.ExcludeLocations -join '; ')
                 ClientAppTypes            = ($scope.ClientAppTypes -join '; ')
                 Grant                     = ($shape.Controls -join " $($shape.Operator) ").Trim()
-                ExclusionsCount           = $scope.ExcludeUsers.Count + $scope.ExcludeGroups.Count + $scope.ExcludeRoles.Count + $scope.ExcludeWorkloadIdentities.Count
+                ExclusionsCount           = $scope.ExcludeUsers.Count + $scope.ExcludeGroups.Count + $scope.ExcludeRoles.Count + $scope.ExcludeWorkloadIdentities.Count +
+                    $scope.ExcludeApplications.Count + $scope.ExcludeLocations.Count
             }
         }
     )

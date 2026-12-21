@@ -97,6 +97,29 @@ Describe 'Export-ConditionalAccessPolicies.ps1' -Skip:(-not ($PSVersionTable.PSV
         (Get-ChildItem $folder -Filter 'ca002-*.json') | Should -HaveCount 1
         (Get-Content $manifestPath -Raw | ConvertFrom-Json).tenantId | Should -Be $testTenant
     }
+
+    It 'does not adopt the files of an old manifest without a tenant, so a later -RemoveStale never deletes them' {
+        $null = & $script:ExportScript -OutputPath $testOut 6>$null
+        $folder = Join-Path $testOut 'policies'
+        $manifestPath = Join-Path $folder '.entra-toolkit-manifest.json'
+        $old = Get-Content $manifestPath -Raw | ConvertFrom-Json
+        @{ files = @($old.files) } | ConvertTo-Json | Set-Content $manifestPath
+
+        # First run (current tenant) writes only ca001; ca002 stays on disk but must not become "owned".
+        $testPolicies = @($testPolicies[0])
+        $warnings = $null
+        $null = & $script:ExportScript -OutputPath $testOut -RemoveStale -WarningVariable warnings -WarningAction SilentlyContinue 6>$null
+        ($warnings -join ' ') | Should -Match 'does not record a tenant'
+        $manifest = Get-Content $manifestPath -Raw | ConvertFrom-Json
+        $manifest.tenantId | Should -Be $testTenant
+        $manifest.files | Should -HaveCount 1
+        $manifest.files[0] | Should -BeLike 'ca001-*.json'
+
+        # Second run now has a tenant in the manifest, so -RemoveStale is allowed, but ca002 was never adopted.
+        $null = & $script:ExportScript -OutputPath $testOut -RemoveStale 6>$null
+        (Get-ChildItem $folder -Filter 'ca002-*.json') | Should -HaveCount 1
+        (Get-ChildItem $folder -Filter 'ca001-*.json') | Should -HaveCount 1
+    }
 }
 
 Describe 'Get-NextManifestFile' -Skip:(-not ($PSVersionTable.PSVersion -ge [version]'7.4')) {
